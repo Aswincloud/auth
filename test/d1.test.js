@@ -507,3 +507,41 @@ test("verifyOtp with a password never changes a VERIFIED account's password", as
   assert.equal(r.ok, true);
   assert.equal(await passwordOf(db, "uver"), before);
 });
+
+test("requestEmailChange: currentPassword, when passed, must match", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await createUser(db, { id: "uc", email: "c@x.com", passwordHash: await hashPassword("rightpass1"), emailVerified: true });
+  const base = { userId: "uc", newEmail: "c2@x.com", secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" };
+  assert.deepEqual(await requestEmailChange(db, { ...base, currentPassword: "wrongpass1" }), { ok: false, error: "invalid_credentials" });
+  assert.deepEqual(await requestEmailChange(db, { ...base, currentPassword: "" }), { ok: false, error: "invalid_credentials" });
+  assert.equal(c.sent.length, 0, "no confirm link goes out for a failed re-auth");
+  assert.equal((await requestEmailChange(db, { ...base, currentPassword: "rightpass1" })).ok, true);
+  assert.equal((await requestEmailChange(db, base)).ok, true, "omitted: unchanged behaviour");
+  // OAuth-only accounts have no password to check.
+  await createUser(db, { id: "uo", email: "o@x.com", passwordHash: OAUTH_ONLY_HASH, emailVerified: true });
+  assert.equal((await requestEmailChange(db, { ...base, userId: "uo", newEmail: "o2@x.com", currentPassword: "anything" })).ok, true);
+});
+
+test("confirmEmailChange notifies the old address when given a sender", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await createUser(db, { id: "un", email: "old@x.com", passwordHash: await hashPassword("password1"), emailVerified: true });
+  await requestEmailChange(db, { userId: "un", newEmail: "new@x.com", secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" });
+  const notices = collector();
+  const r = await confirmEmailChange(db, { token: tokenFrom(c.sent[0]), secret: SECRET, sendEmail: notices.sendEmail, appName: "Acme" });
+  assert.equal(r.ok, true);
+  assert.equal(notices.sent.length, 1);
+  assert.equal(notices.sent[0].to, "old@x.com");
+  assert.ok(notices.sent[0].text.includes("new@x.com") && notices.sent[0].subject.includes("Acme"));
+  assert.ok(!notices.sent[0].html.includes("token="), "the notice carries no link that could undo or redo the change");
+});
+
+test("confirmEmailChange still succeeds when the notice can't be sent", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await createUser(db, { id: "uf2", email: "old2@x.com", passwordHash: await hashPassword("password1"), emailVerified: true });
+  await requestEmailChange(db, { userId: "uf2", newEmail: "new2@x.com", secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" });
+  const r = await confirmEmailChange(db, { token: tokenFrom(c.sent[0]), secret: SECRET, sendEmail: async () => { throw new Error("smtp down"); } });
+  assert.deepEqual(r, { ok: true, userId: "uf2", email: "new2@x.com" });
+});

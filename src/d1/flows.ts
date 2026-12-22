@@ -26,7 +26,7 @@ import {
 import { securityStamp } from "./stamp.js";
 import { generateOtp, hashOtp, otpHashEquals, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS } from "./otp.js";
 import { OAUTH_ONLY_HASH, hasRealPassword, type D1Database, type EmailSender } from "./types.js";
-import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, type EmailTemplate } from "./email.js";
+import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, emailChangedNoticeEmail, type EmailTemplate } from "./email.js";
 
 export type Result<E extends string, T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: E };
 
@@ -253,14 +253,28 @@ export async function changeUsername(
 
 // ---- self-service email change (token-verified, no admin) ------------------
 
+/**
+ * Start an email change: emails a confirm link to the NEW address.
+ *
+ * `currentPassword` (optional, recommended): re-authenticate the change. An
+ * email change followed by a password reset hands over the whole account, so a
+ * borrowed or stolen session alone should not be enough to start one. When
+ * passed, it must match for accounts that have a password (OAuth-only accounts
+ * have none to check); when omitted, behaviour is as before.
+ */
 export async function requestEmailChange(
   db: D1Database,
-  args: { userId: string; newEmail: string; secret: string; sendEmail: EmailSender; appUrl: string; confirmPath?: string; ttlSeconds?: number; appName?: string; renderEmailChange?: RenderEmailChange },
-): Promise<Result<"not_found" | "invalid_email" | "same_as_current" | "email_taken" | "send_failed", { status: "sent" }>> {
+  args: { userId: string; newEmail: string; secret: string; sendEmail: EmailSender; appUrl: string; confirmPath?: string; ttlSeconds?: number; appName?: string; renderEmailChange?: RenderEmailChange; currentPassword?: string },
+): Promise<Result<"not_found" | "invalid_email" | "same_as_current" | "email_taken" | "send_failed" | "invalid_credentials", { status: "sent" }>> {
   const newEmail = normEmail(args.newEmail);
   if (!EMAIL_RE.test(newEmail)) return { ok: false, error: "invalid_email" };
   const user = await getUserById(db, args.userId);
   if (!user) return { ok: false, error: "not_found" };
+  if (args.currentPassword !== undefined && hasRealPassword(user)) {
+    if (!(await verifyPassword(String(args.currentPassword), user.password_hash))) {
+      return { ok: false, error: "invalid_credentials" };
+    }
+  }
   if (normEmail(user.email) === newEmail) return { ok: false, error: "same_as_current" };
   const taken = await getUserByEmail(db, newEmail);
   if (taken) return { ok: false, error: "email_taken" };
@@ -282,9 +296,16 @@ export async function requestEmailChange(
   return { ok: true, status: "sent" };
 }
 
+/**
+ * Complete an email change from the confirm link.
+ *
+ * Pass `sendEmail` to also notify the OLD address that the account's email was
+ * changed (best-effort; a failed send never fails the change). That notice is
+ * how an owner finds out about a change they didn't make.
+ */
 export async function confirmEmailChange(
   db: D1Database,
-  args: { token: string; secret: string },
+  args: { token: string; secret: string; sendEmail?: EmailSender; appName?: string },
 ): Promise<Result<"invalid_token" | "email_taken", { userId: string; email: string }>> {
   const subject = await verifyToken(args.secret, args.token, "email_change");
   if (!subject) return { ok: false, error: "invalid_token" };
@@ -293,10 +314,18 @@ export async function confirmEmailChange(
   if (!userId || !stamp || !newEmail) return { ok: false, error: "invalid_token" };
   const user = await getUserById(db, userId);
   if (!user || (await securityStamp(user)) !== stamp) return { ok: false, error: "invalid_token" };
+  const oldEmail = user.email;
   const res = await updateUserEmail(db, userId, newEmail);
   if (!res.ok) return { ok: false, error: "email_taken" };
   // A newly confirmed email is verified by definition.
   await markEmailVerified(db, userId);
+  if (args.sendEmail && normEmail(oldEmail) !== normEmail(newEmail)) {
+    try {
+      await args.sendEmail({ to: oldEmail, ...emailChangedNoticeEmail({ newEmail, appName: args.appName }) });
+    } catch {
+      // best-effort
+    }
+  }
   return { ok: true, userId, email: newEmail };
 }
 

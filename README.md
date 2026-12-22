@@ -265,6 +265,11 @@ const v = await verifyOtp(env.DB, { email, code, password, secret: env.TOKEN_SEC
 // <VerifyEmailPage password={passwordFromSignupForm} /> POSTs { email, code, password }
 ```
 
+**Email changes.** Changing the email and then resetting the password takes
+over an account, so pass `currentPassword` to `requestEmailChange` to
+re-authenticate the request, and `sendEmail` to `confirmEmailChange` so the old
+address is told about the change (`emailChangedNoticeEmail`). Both are optional.
+
 `resendOtp` re-issues the code for the signup already in progress (same pending
 password, same guess budget). `handleOAuthCallback` and these flows return error
 codes rather than throwing on bad input; a `provider_error:<code>` is reduced to

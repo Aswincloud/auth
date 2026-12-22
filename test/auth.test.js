@@ -545,3 +545,8 @@ test("oauth state is bound to the provider it was issued for", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("verifyPassword: an undecodable stored hash is a failed check, not a throw", async () => {
+  assert.equal(await verifyPassword("x", "pbkdf2$100000$!!not base64!!$%%%"), false);
+  assert.equal(await verifyPassword("x", "pbkdf2$100000$$"), false);
+});

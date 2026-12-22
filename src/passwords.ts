@@ -44,8 +44,15 @@ export async function verifyPassword(plain: string, stored: string): Promise<boo
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
   const iterations = Number(parts[1]);
   if (!Number.isInteger(iterations) || iterations < 1000) return false;
-  const salt = b64urlDecode(parts[2] as string);
-  const expected = b64urlDecode(parts[3] as string);
-  const actual = await derive(plain, salt, iterations);
-  return constantTimeEqual(expected, actual);
+  try {
+    const salt = b64urlDecode(parts[2] as string);
+    const expected = b64urlDecode(parts[3] as string);
+    const actual = await derive(plain, salt, iterations);
+    return constantTimeEqual(expected, actual);
+  } catch {
+    // A stored value that isn't valid base64url, or an iteration count the
+    // runtime refuses (Workers cap PBKDF2 at 100k), can't match any password.
+    // That is a failed login, not a crashed request.
+    return false;
+  }
 }
