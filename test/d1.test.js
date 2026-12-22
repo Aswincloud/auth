@@ -389,3 +389,81 @@ test("securityStamp changes with the password; verifyPasswordOrDummy is false fo
   assert.equal(await verifyPasswordOrDummy("anything", null), false);
   assert.equal(await verifyPasswordOrDummy("rightpass", await hashPassword("rightpass")), true);
 });
+
+test("resendOtp keeps the password pending from a re-signup", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "r@x.com", password: "firstpass", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ur" });
+  db._otps.get("r@x.com").created_at -= 3600;
+  await signup(db, { email: "r@x.com", password: "secondpass", secret: SECRET, sendEmail: c.sendEmail });
+  // "Resend code" replaces the code, not the signup it belongs to.
+  const rs = await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.equal(rs.ok, true);
+  assert.ok(db._otps.get("r@x.com").pending_password_hash, "pending password survives the resend");
+  const r = await verifyOtp(db, { email: "r@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
+  assert.equal(r.ok, true);
+  assert.ok(await verifyPassword("secondpass", await passwordOf(db, "ur")), "the re-signup password is the one applied");
+  assert.equal(await verifyPassword("firstpass", await passwordOf(db, "ur")), false);
+});
+
+test("resendOtp on a first signup (nothing pending) still verifies with the signup password", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "s@x.com", password: "firstpass", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "us" });
+  await resendOtp(db, { email: "s@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.equal(db._otps.get("s@x.com").pending_password_hash, null);
+  assert.equal((await verifyOtp(db, { email: "s@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  assert.ok(await verifyPassword("firstpass", await passwordOf(db, "us")));
+});
+
+test("verifyOtp accepts a code pasted with spaces", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "t@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ut" });
+  const code = codeFrom(c.sent.at(-1));
+  const r = await verifyOtp(db, { email: "t@x.com", code: ` ${code.slice(0, 3)} ${code.slice(3)}\n`, secret: SECRET });
+  assert.equal(r.ok, true);
+});
+
+test("two signups racing for one new address don't throw a raw UNIQUE error", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const [a, b] = await Promise.all([
+    signup(db, { email: "race@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail }),
+    signup(db, { email: "race@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail }),
+  ]);
+  assert.deepEqual([a.ok, b.ok], [true, true]);
+  assert.equal(db._users.size, 1);
+  assert.equal(c.sent.length, 1, "only the request that created the account sends the code");
+});
+
+test("updateUserEmail reports a conflict when the address is taken mid-change", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "e1", email: "e1@x.com", passwordHash: "h" });
+  // Simulate the race: the pre-check sees the address free, the UPDATE hits the UNIQUE index.
+  const realPrepare = db.prepare;
+  db.prepare = (sql) => {
+    const stmt = realPrepare(sql);
+    if (sql.includes("SELECT id FROM users WHERE email = ? AND id != ?")) {
+      stmt.first = async () => {
+        await createUser({ prepare: realPrepare }, { id: "e2", email: "new@x.com", passwordHash: "h" });
+        return null;
+      };
+    }
+    return stmt;
+  };
+  assert.deepEqual(await updateUserEmail(db, "e1", "new@x.com"), { ok: false, conflict: true });
+  assert.equal((await getUserById(db, "e1")).email, "e1@x.com");
+});
+
+test("removeUser also clears the account's outstanding code", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "gone@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ug" });
+  assert.ok(db._otps.get("gone@x.com"));
+  const r = await removeUser(db, { userId: "ug", currentPassword: "password1", confirmPhrase: "delete my account" });
+  assert.equal(r.ok, true);
+  assert.equal(db._otps.get("gone@x.com"), undefined);
+});

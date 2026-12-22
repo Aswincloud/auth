@@ -10,6 +10,12 @@ import type { UserRow, ListedUser, OtpRow } from "./types.js";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+/** True for the error D1/SQLite raises when an INSERT/UPDATE hits a UNIQUE index. */
+export function isUniqueViolation(e: unknown): boolean {
+  const msg = String((e as Error | null)?.message ?? e).toLowerCase();
+  return msg.includes("unique constraint");
+}
+
 // ---- users -----------------------------------------------------------------
 
 export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
@@ -67,7 +73,14 @@ export async function updateUserEmail(
     .bind(newEmail, userId)
     .first<{ id: string }>();
   if (existing) return { ok: false, conflict: true };
-  await db.prepare(`UPDATE users SET email = ? WHERE id = ?`).bind(newEmail, userId).run();
+  try {
+    await db.prepare(`UPDATE users SET email = ? WHERE id = ?`).bind(newEmail, userId).run();
+  } catch (e) {
+    // Another request took the address between the check and the update: the
+    // UNIQUE index is the real guard, so report it as the same friendly conflict.
+    if (isUniqueViolation(e)) return { ok: false, conflict: true };
+    throw e;
+  }
   return { ok: true };
 }
 
@@ -148,6 +161,11 @@ export async function linkOAuthIdentity(
  *
  * `pendingPasswordHash` is the password chosen at signup, applied only when the
  * code is verified (see flows.signup). Pass null to leave none pending.
+ *
+ * `keepPending` re-issues the code WITHOUT touching whatever password is
+ * already pending (the `pendingPasswordHash` argument is then ignored). A
+ * "resend code" must use it: the new code replaces the old one for the same
+ * signup, so it has to apply the same password when verified.
  */
 // Databases created before 0.6.0 lack otp_codes.pending_password_hash. Add it the
 // first time it's needed in this isolate, so a site upgrading the package
@@ -169,6 +187,7 @@ export async function upsertOtp(
   codeHash: string,
   expiresAt: number,
   pendingPasswordHash: string | null = null,
+  keepPending: boolean = false,
 ): Promise<void> {
   await ensureOtpColumns(db);
   const now = nowSec();
@@ -181,9 +200,9 @@ export async function upsertOtp(
          attempts = CASE WHEN otp_codes.expires_at > ? THEN otp_codes.attempts ELSE 0 END,
          expires_at = excluded.expires_at,
          created_at = excluded.created_at,
-         pending_password_hash = excluded.pending_password_hash`,
+         pending_password_hash = CASE WHEN ? = 1 THEN otp_codes.pending_password_hash ELSE excluded.pending_password_hash END`,
     )
-    .bind(email, codeHash, expiresAt, now, pendingPasswordHash, now)
+    .bind(email, codeHash, expiresAt, now, keepPending ? null : pendingPasswordHash, now, keepPending ? 1 : 0)
     .run();
 }
 

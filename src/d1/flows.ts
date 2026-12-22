@@ -18,6 +18,7 @@ import {
   deleteUser,
   countAdmins,
   upsertOtp,
+  isUniqueViolation,
   getOtp,
   claimOtpAttempt,
   deleteOtp,
@@ -68,7 +69,15 @@ export async function signup(
     if (existing.email_verified !== 1) pending = hash;
   } else {
     const id = (args.newUserId ?? newUlid)();
-    await createUser(db, { id, email, passwordHash: hash });
+    try {
+      await createUser(db, { id, email, passwordHash: hash });
+    } catch (e) {
+      // Two signups for the same new address raced and the other one created
+      // the row first. It is also sending the code, so answer exactly as for
+      // any existing account instead of surfacing a raw UNIQUE error.
+      if (isUniqueViolation(e)) return { ok: true, status: "pending_verification" };
+      throw e;
+    }
   }
 
   const code = generateOtp();
@@ -100,7 +109,9 @@ export async function verifyOtp(
   // all pass a "fewer than N attempts" check.
   if (!(await claimOtpAttempt(db, email, OTP_MAX_ATTEMPTS))) return { ok: false, error: "too_many_attempts" };
 
-  const candidate = await hashOtp(args.code, args.secret);
+  // Codes get pasted with stray spaces ("123 456", trailing newline); only the
+  // digits are part of the code.
+  const candidate = await hashOtp(String(args.code).replace(/\s/g, ""), args.secret);
   if (!otpHashEquals(candidate, otp.code_hash)) return { ok: false, error: "invalid_code" };
 
   // The password chosen at a re-signup of an unverified account takes effect
@@ -126,7 +137,11 @@ export async function resendOtp(
 
   const code = generateOtp();
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
-  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl);
+  // keepPending: a resend replaces the code, not the signup. Whatever password
+  // a re-signup left pending must still be the one applied on verification;
+  // dropping it here would silently leave the account on its older, unproven
+  // password.
+  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null, true);
   const ttlMinutes = Math.round(ttl / 60);
   const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
   try {
@@ -293,6 +308,9 @@ export async function removeUser(
   }
 
   await deleteUser(db, user.id);
+  // Drop any outstanding code (and the password pending with it) so nothing
+  // tied to the deleted account lingers for a later signup with this address.
+  await deleteOtp(db, normEmail(user.email));
   if (args.sendEmail) {
     const { accountDeletedEmail } = await import("./email.js");
     const tpl = accountDeletedEmail({ appName: args.appName });
