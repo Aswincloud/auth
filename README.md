@@ -115,7 +115,7 @@ return startOAuth(oauth, provider);   // 302 to provider + signed CSRF state coo
 
 // GET /api/auth/oauth/:provider/callback
 const r = await handleOAuthCallback(oauth, provider, req);
-if (!r.ok) return Response.redirect(`${origin}/login?oauth_error=${r.error}`, 302);
+if (!r.ok) return Response.redirect(`${origin}/login?oauth_error=${encodeURIComponent(r.error)}`, 302);
 // r.user = { providerUserId, email, emailVerified } — verified by the provider.
 
 // Owner-only site: gate on the allowlist.
@@ -147,6 +147,11 @@ if (!emailAllowed({
 
 `parseAccessMode(raw)` normalizes the env string (unknown ⇒ `"owners"`, the safe
 default). Pure and zero-dep.
+
+> **Set `OWNER_EMAILS` when you use `"owners"` mode.** `isOwner` treats an
+> _empty_ allowlist as "any authenticated email" (the behaviour the original
+> sites relied on), so `"owners"` with no owners configured lets everyone in.
+> In `"domain"` mode an empty owners list adds nobody.
 
 ## Central OAuth broker (relay)
 
@@ -248,6 +253,12 @@ if (!r.ok) return json({ error: r.error }, 400);
 const v = await verifyOtp(env.DB, { email, code, secret: env.TOKEN_SECRET });
 if (v.ok) setCookie(await createSessionCookie(session, v.userId));
 ```
+
+`resendOtp` re-issues the code for the signup already in progress (same pending
+password, same guess budget). `handleOAuthCallback` and these flows return error
+codes rather than throwing on bad input; a `provider_error:<code>` is reduced to
+`[A-Za-z0-9_.-]` and at most 64 characters, but still `encodeURIComponent` it
+before putting it in a redirect URL.
 
 Pure email templates ship too (`passwordResetEmail`, `verifyEmail`, `otpEmail`,
 `emailChangeEmail`, `accountDeletedEmail`) returning `{ subject, html, text }` —
