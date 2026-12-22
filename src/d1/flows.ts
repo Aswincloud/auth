@@ -38,7 +38,27 @@ export type RenderOtp = (args: { code: string; ttlMinutes: number }) => EmailTem
 export type RenderReset = (args: { resetUrl: string; ttlHours: number }) => EmailTemplate;
 export type RenderEmailChange = (args: { confirmUrl: string; newEmail: string; ttlHours: number }) => EmailTemplate;
 
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/**
+ * Same shape the old pattern accepted — local@domain.tld, exactly one "@", no
+ * whitespace, a dot inside the domain with something on both sides — checked
+ * with plain string operations so the cost is linear in the input (the regex
+ * form could backtrack polynomially on crafted input).
+ */
+function isValidEmail(email: string): boolean {
+  if (email.length === 0 || email.length > 254) return false;
+  for (let i = 0; i < email.length; i++) {
+    const c = email.charCodeAt(i);
+    // ASCII whitespace/controls plus the Unicode spaces \s also covers.
+    if (c <= 32 || c === 0x7f || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+        c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff) return false;
+  }
+  const at = email.indexOf("@");
+  if (at <= 0 || at !== email.lastIndexOf("@")) return false;
+  const domain = email.slice(at + 1);
+  const dot = domain.indexOf(".");
+  // A dot that is neither the first nor the last character of the domain.
+  return dot > 0 && domain.lastIndexOf(".") < domain.length - 1;
+}
 const MIN_PASSWORD = 8;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const normEmail = (e: string) => e.trim().toLowerCase();
@@ -50,7 +70,7 @@ export async function signup(
   args: { email: string; password: string; secret: string; sendEmail: EmailSender; appName?: string; otpTtlSeconds?: number; newUserId?: () => string; renderOtp?: RenderOtp },
 ): Promise<Result<"invalid_email" | "weak_password" | "send_failed", { status: "pending_verification" }>> {
   const email = normEmail(args.email);
-  if (!EMAIL_RE.test(email)) return { ok: false, error: "invalid_email" };
+  if (!isValidEmail(email)) return { ok: false, error: "invalid_email" };
   if (args.password.length < MIN_PASSWORD) return { ok: false, error: "weak_password" };
 
   const existing = await getUserByEmail(db, email);
@@ -277,7 +297,7 @@ export async function requestEmailChange(
   args: { userId: string; newEmail: string; secret: string; sendEmail: EmailSender; appUrl: string; confirmPath?: string; ttlSeconds?: number; appName?: string; renderEmailChange?: RenderEmailChange; currentPassword?: string },
 ): Promise<Result<"not_found" | "invalid_email" | "same_as_current" | "email_taken" | "send_failed" | "invalid_credentials", { status: "sent" }>> {
   const newEmail = normEmail(args.newEmail);
-  if (!EMAIL_RE.test(newEmail)) return { ok: false, error: "invalid_email" };
+  if (!isValidEmail(newEmail)) return { ok: false, error: "invalid_email" };
   const user = await getUserById(db, args.userId);
   if (!user) return { ok: false, error: "not_found" };
   if (args.currentPassword !== undefined && hasRealPassword(user)) {

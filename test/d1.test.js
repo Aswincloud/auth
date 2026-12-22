@@ -578,3 +578,19 @@ test("changePassword drops a pending signup password too", async () => {
   assert.equal((await verifyOtp(db, { email: "cp@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
   assert.ok(await verifyPassword("chosenpass1", await passwordOf(db, "ucp")));
 });
+
+test("email validation: same accept/reject shape, linear on hostile input", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const tryEmail = (email) => signup(db, { email, password: "password1", secret: SECRET, sendEmail: c.sendEmail });
+  for (const bad of ["", "plain", "@x.com", "a@", "a@x", "a@.com", "a@x.", "a@@x.com", "a@b@x.com", "a b@x.com", "a@x .com", "a@x .com", "a\t@x.com"]) {
+    assert.equal((await tryEmail(bad)).error, "invalid_email", JSON.stringify(bad));
+  }
+  for (const good of ["a@x.com", "  Mixed.Case+tag@Sub.Example.co  ", "a@x..com", "a@b.c"]) {
+    assert.equal((await tryEmail(good)).ok, true, good);
+  }
+  // The shape that made the old pattern backtrack; must be rejected promptly.
+  const t0 = performance.now();
+  assert.equal((await tryEmail("!@!." + "!.".repeat(200_000))).error, "invalid_email");
+  assert.ok(performance.now() - t0 < 500, "validation is not super-linear");
+});
