@@ -164,7 +164,7 @@ export function VerifyEmailPage({
           type="button"
           onClick={resend}
           disabled={resending}
-          style={{ ...s.link, background: "none", border: "none", cursor: resending ? "progress" : "pointer", padding: 0, font: "inherit", opacity: resending ? 0.6 : 1 }}
+          style={{ font: "inherit", ...s.link, background: "none", border: "none", cursor: resending ? "progress" : "pointer", padding: 0, opacity: resending ? 0.6 : 1 }}
         >
           {resending ? "Sending…" : "Resend code"}
         </button>
