@@ -93,10 +93,26 @@ export async function signup(
   return { ok: true, status: "pending_verification" };
 }
 
+/**
+ * Verify the emailed code and mark the account verified.
+ *
+ * `password` (optional, recommended): the password typed by the person
+ * entering the code. When given, a still-unverified account is set to THIS
+ * password on success, and any password left pending by a `signup` call is
+ * ignored. The code proves control of the inbox, but anyone can call `signup`
+ * for an address; passing the password here means the inbox owner — not the
+ * most recent signup caller — decides the account's password. It never changes
+ * the password of an already-verified account.
+ */
 export async function verifyOtp(
   db: D1Database,
-  args: { email: string; code: string; secret: string },
-): Promise<Result<"too_many_attempts" | "invalid_code", { userId: string; email: string }>> {
+  args: { email: string; code: string; secret: string; password?: string },
+): Promise<Result<"too_many_attempts" | "invalid_code" | "weak_password", { userId: string; email: string }>> {
+  // Checked before anything else so it reveals nothing about the account and
+  // doesn't spend a guess.
+  if (args.password !== undefined && (typeof args.password !== "string" || args.password.length < MIN_PASSWORD)) {
+    return { ok: false, error: "weak_password" };
+  }
   // One error for "no such account", "no code", "expired" and "wrong code", so
   // the response doesn't reveal whether an account exists.
   const email = normEmail(args.email);
@@ -116,8 +132,13 @@ export async function verifyOtp(
 
   // The password chosen at a re-signup of an unverified account takes effect
   // only now that the caller has proved they control the inbox.
-  if (otp.pending_password_hash && user.email_verified !== 1) {
-    await updateUserPasswordHash(db, user.id, otp.pending_password_hash);
+  if (user.email_verified !== 1) {
+    if (args.password !== undefined) {
+      // The verifier's own password wins over anything a signup call left behind.
+      await updateUserPasswordHash(db, user.id, await hashPassword(args.password));
+    } else if (otp.pending_password_hash) {
+      await updateUserPasswordHash(db, user.id, otp.pending_password_hash);
+    }
   }
   await markEmailVerified(db, user.id);
   await deleteOtp(db, email);

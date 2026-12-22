@@ -527,3 +527,21 @@ test("callback: a provider profile with no email or id is userinfo_failed, not a
   const ok = await run({ sub: "g-1", email: " Mixed@Example.com ", email_verified: true });
   assert.deepEqual(ok, { ok: true, user: { providerUserId: "g-1", email: "mixed@example.com", emailVerified: true } });
 });
+
+test("oauth state is bound to the provider it was issued for", async () => {
+  const start = await startOAuth(OAUTH, "google");
+  const state = new URL(start.headers.get("Location")).searchParams.get("state");
+  assert.match(await verifyToken(OAUTH.stateSecret, state, "oauth_state"), /^google:/);
+  const mk = () => new Request(`https://site.com/cb?code=abc&state=${encodeURIComponent(state)}`, { headers: { cookie: `oauth_state=${state}` } });
+  const realFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched++; return new Response("no", { status: 400 }); };
+  try {
+    assert.deepEqual(await handleOAuthCallback(OAUTH, "github", mk()), { ok: false, error: "bad_state" });
+    assert.equal(fetched, 0, "refused before any code exchange");
+    // On its own provider the state passes and the flow reaches the token exchange.
+    assert.equal((await handleOAuthCallback(OAUTH, "google", mk())).error, "token_exchange_failed");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

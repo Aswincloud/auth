@@ -312,7 +312,9 @@ export async function startOAuth(cfg: OAuthConfig, provider: ProviderId): Promis
   }
   // State is a signed nonce; we verify the signature on callback (so a forged
   // cookie can't pass) AND that it matches the returned state param.
-  const state = await signToken(cfg.stateSecret, crypto.randomUUID(), STATE_PURPOSE, STATE_TTL_SECONDS);
+  // The provider is part of the signed subject, so a state issued for one
+  // provider is refused on another provider's callback (IdP mix-up).
+  const state = await signToken(cfg.stateSecret, `${provider}:${crypto.randomUUID()}`, STATE_PURPOSE, STATE_TTL_SECONDS);
   const url = buildAuthorizeUrl(cfg, provider, state);
   return new Response(null, {
     status: 302,
@@ -377,8 +379,13 @@ export async function handleOAuthCallback(
   // signed nonce (so neither a forged cookie nor a replayed param passes alone).
   const cookieState = readCookie(req, stateCookieName(cfg));
   if (!cookieState || cookieState !== stateParam) return { ok: false, error: "bad_state" };
-  const stateValid = (await verifyToken(cfg.stateSecret, stateParam, STATE_PURPOSE)) !== null;
-  if (!stateValid) return { ok: false, error: "bad_state" };
+  const stateSubject = await verifyToken(cfg.stateSecret, stateParam, STATE_PURPOSE);
+  if (stateSubject === null) return { ok: false, error: "bad_state" };
+  // States name the provider they were issued for ("<provider>:<nonce>"). A
+  // subject without a colon is a bare nonce from before that binding existed
+  // (a login in flight across an upgrade, at most 10 minutes old): accept it.
+  const colon = stateSubject.indexOf(":");
+  if (colon >= 0 && stateSubject.slice(0, colon) !== provider) return { ok: false, error: "bad_state" };
 
   let tokens: TokenResponse;
   try {

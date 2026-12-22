@@ -12,6 +12,12 @@ export interface VerifyEmailPageProps {
   resendAction?: string;
   /** Prefill the email. Defaults to reading ?email from the URL. */
   email?: string;
+  /**
+   * The password the user just chose on your signup screen (kept in memory,
+   * never in the URL). When set it is POSTed as { email, code, password } so
+   * your endpoint can hand it to verifyOtp, which then applies THIS password.
+   */
+  password?: string;
   title?: string;
   /** Where to go after successful verification (e.g. "/dashboard"). */
   nextHref?: string;
@@ -40,6 +46,7 @@ export function VerifyEmailPage({
   action = "/api/auth/verify",
   resendAction = "/api/auth/resend-otp",
   email: emailProp,
+  password,
   title = "Verify your email",
   nextHref,
   onSuccess,
@@ -64,7 +71,7 @@ export function VerifyEmailPage({
       const res = await fetch(action, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify(password ? { email, code, password } : { email, code }),
       });
       if (res.ok) {
         onSuccess?.();

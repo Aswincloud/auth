@@ -254,6 +254,17 @@ const v = await verifyOtp(env.DB, { email, code, secret: env.TOKEN_SECRET });
 if (v.ok) setCookie(await createSessionCookie(session, v.userId));
 ```
 
+**Pass the password at verification.** Anyone can call `signup` for an address
+they don't own, so the code alone proves who controls the inbox, not who chose
+the password. Give `verifyOtp` the password typed by the person entering the
+code and a still-unverified account is set to that one (a verified account's
+password is never touched):
+
+```ts
+const v = await verifyOtp(env.DB, { email, code, password, secret: env.TOKEN_SECRET });
+// <VerifyEmailPage password={passwordFromSignupForm} /> POSTs { email, code, password }
+```
+
 `resendOtp` re-issues the code for the signup already in progress (same pending
 password, same guess budget). `handleOAuthCallback` and these flows return error
 codes rather than throwing on bad input; a `provider_error:<code>` is reduced to

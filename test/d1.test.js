@@ -478,3 +478,32 @@ test("ResetPasswordPage: a server render without a token prop doesn't claim the 
   const empty = renderToStaticMarkup(h(ResetPasswordPage, { token: "" }));
   assert.ok(empty.includes('role="alert"') && empty.includes("missing its token"));
 });
+
+test("verifyOtp with a password: the person entering the code decides the password", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "bind@x.com", password: "ownerpass1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ubind" });
+  db._otps.get("bind@x.com").created_at -= 3600;
+  // Someone else re-signs up for the same address; the owner receives the new code.
+  await signup(db, { email: "bind@x.com", password: "intruder1", secret: SECRET, sendEmail: c.sendEmail });
+  const code = codeFrom(c.sent.at(-1));
+  // Too-short password is refused up front and does not spend a guess.
+  assert.equal((await verifyOtp(db, { email: "bind@x.com", code, secret: SECRET, password: "short" })).error, "weak_password");
+  assert.equal(db._otps.get("bind@x.com").attempts, 0);
+  const r = await verifyOtp(db, { email: "bind@x.com", code, secret: SECRET, password: "ownerpass1" });
+  assert.equal(r.ok, true);
+  assert.ok(await verifyPassword("ownerpass1", await passwordOf(db, "ubind")));
+  assert.equal(await verifyPassword("intruder1", await passwordOf(db, "ubind")), false);
+});
+
+test("verifyOtp with a password never changes a VERIFIED account's password", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await createUser(db, { id: "uver", email: "ver@x.com", passwordHash: await hashPassword("realpass1"), emailVerified: true });
+  const before = await passwordOf(db, "uver");
+  await signup(db, { email: "ver@x.com", password: "whatever1", secret: SECRET, sendEmail: c.sendEmail });
+  const r = await verifyOtp(db, { email: "ver@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET, password: "newpass12" });
+  assert.equal(r.ok, true);
+  assert.equal(await passwordOf(db, "uver"), before);
+});
