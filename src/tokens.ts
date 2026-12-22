@@ -24,6 +24,11 @@ interface Payload {
 }
 
 async function hmac(secret: string, data: string): Promise<Uint8Array> {
+  // A missing env var arrives here as undefined/"" and would otherwise sign with
+  // an empty key (or throw an opaque import error, depending on the runtime).
+  if (typeof secret !== "string" || secret.length === 0) {
+    throw new TypeError("@aswincloud/auth: token secret is empty — is the secret set for this site?");
+  }
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -57,18 +62,20 @@ export async function verifyToken(
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, sig] = parts as [string, string];
-  const expected = await hmac(secret, body);
-  let payload: Payload;
+  let payload: Payload | null;
   try {
+    // With no secret configured nothing can be trusted: hmac() throws and the
+    // token is simply invalid (fail closed, without a 500 on every request).
+    const expected = await hmac(secret, body);
     // Both decodes can throw on a malformed/garbage token (atob → DOMException);
     // a bad token is "invalid", not an error, so swallow and return null.
     const actual = b64urlDecode(sig);
     if (!constantTimeEqual(expected, actual)) return null;
-    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body))) as Payload;
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body))) as Payload | null;
   } catch {
     return null;
   }
-  if (payload.p !== purpose) return null;
+  if (!payload || typeof payload !== "object" || payload.p !== purpose) return null;
   if (payload.e && payload.e < Math.floor(Date.now() / 1000)) return null;
-  return payload.s ?? null;
+  return typeof payload.s === "string" ? payload.s : null;
 }

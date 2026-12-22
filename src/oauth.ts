@@ -328,6 +328,23 @@ export function clearStateCookie(cfg: OAuthConfig): string {
   return serializeCookie(stateCookieName(cfg), "", { maxAgeSeconds: 0 });
 }
 
+/**
+ * The provider's `?error=` value is whatever the request URL says, i.e. fully
+ * attacker-controlled, and callers commonly drop the returned code straight
+ * into a redirect URL or a page. Keep only what a real OAuth error code is made
+ * of (RFC 6749 §4.1.2.1 codes are short ASCII words) and cap the length.
+ */
+function safeErrorCode(raw: string): string {
+  let out = "";
+  for (const ch of raw.slice(0, 64)) {
+    const c = ch.charCodeAt(0);
+    const ok =
+      (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || ch === "_" || ch === "-" || ch === ".";
+    out += ok ? ch : "_";
+  }
+  return out;
+}
+
 export type OAuthCallbackResult =
   | { ok: true; user: OAuthUser }
   | { ok: false; error: string };
@@ -350,7 +367,7 @@ export async function handleOAuthCallback(
 
   const url = new URL(req.url);
   const providerError = url.searchParams.get("error");
-  if (providerError) return { ok: false, error: `provider_error:${providerError}` };
+  if (providerError) return { ok: false, error: `provider_error:${safeErrorCode(providerError)}` };
 
   const code = url.searchParams.get("code");
   const stateParam = url.searchParams.get("state");
@@ -377,9 +394,16 @@ export async function handleOAuthCallback(
     return { ok: false, error: "userinfo_failed" };
   }
 
+  // A provider answering 200 without an id or an email (e.g. the email scope
+  // was not granted) is not an identity. Checked here so the caller never gets
+  // `undefined` in a field typed string, and this function keeps its promise
+  // not to throw.
+  if (typeof user.providerUserId !== "string" || !user.providerUserId) return { ok: false, error: "userinfo_failed" };
+  if (typeof user.email !== "string" || !user.email.trim()) return { ok: false, error: "userinfo_failed" };
+
   if (!user.emailVerified && cfg.requireVerifiedEmail !== false) {
     return { ok: false, error: "email_not_verified" };
   }
-  user.email = user.email.toLowerCase();
+  user.email = user.email.trim().toLowerCase();
   return { ok: true, user };
 }

@@ -30,8 +30,19 @@ export function serializeCookie(name: string, value: string, opts: CookieOptions
 
 /** Read a single cookie value out of a Request's Cookie header. */
 export function readCookie(req: Request, name: string): string | null {
-  const cookie = req.headers.get("Cookie") ?? "";
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = cookie.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]+)`));
-  return m && m[1] !== undefined ? decodeURIComponent(m[1]) : null;
+  const header = req.headers.get("Cookie") ?? "";
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) continue;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      // A stray "%" is not valid percent-encoding. The header is attacker
+      // controlled, so a bad value must read as "no cookie", never throw.
+      return null;
+    }
+  }
+  return null;
 }
