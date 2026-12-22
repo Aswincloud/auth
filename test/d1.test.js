@@ -467,3 +467,14 @@ test("removeUser also clears the account's outstanding code", async () => {
   assert.equal(r.ok, true);
   assert.equal(db._otps.get("gone@x.com"), undefined);
 });
+
+test("ResetPasswordPage: a server render without a token prop doesn't claim the link is broken", () => {
+  // On the server the URL isn't known yet; the token arrives on the client.
+  const html = renderToStaticMarkup(h(ResetPasswordPage, { forgotHref: "/forgot" }));
+  assert.ok(html.includes("Choose a new password"));
+  assert.ok(!html.includes("missing its token"));
+  assert.ok(!html.includes('type="password"'));
+  // An explicitly empty token is still reported, and announced to screen readers.
+  const empty = renderToStaticMarkup(h(ResetPasswordPage, { token: "" }));
+  assert.ok(empty.includes('role="alert"') && empty.includes("missing its token"));
+});

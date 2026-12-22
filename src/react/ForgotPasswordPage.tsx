@@ -58,7 +58,7 @@ export function ForgotPasswordPage({
     return (
       <main style={s.wrap}>
         <h1 style={s.title}>Check your email</h1>
-        <p style={s.success}>If an account exists for {email || "that address"}, a reset link is on its way.</p>
+        <p role="status" style={s.success}>If an account exists for {email || "that address"}, a reset link is on its way.</p>
         {footer}
       </main>
     );
@@ -73,7 +73,7 @@ export function ForgotPasswordPage({
           Email
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} style={s.input} autoComplete="email" />
         </label>
-        <button type="submit" disabled={submitting} style={s.button}>
+        <button type="submit" disabled={submitting} aria-busy={submitting} style={submitting ? { ...s.button, opacity: 0.7, cursor: "progress" } : s.button}>
           {submitting ? "Sending…" : "Send reset link"}
         </button>
       </form>

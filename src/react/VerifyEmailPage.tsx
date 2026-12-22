@@ -51,7 +51,9 @@ export function VerifyEmailPage({
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resendMsg, setResendMsg] = useState<string | null>(null);
+  const [resendMsg, setResendMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resending, setResending] = useState(false);
+  const [done, setDone] = useState(false);
   const s = { ...defaultAuthStyles, ...(styles ?? {}) } as Required<AuthPageStyles>;
 
   async function handle(e: FormEvent) {
@@ -66,7 +68,13 @@ export function VerifyEmailPage({
       });
       if (res.ok) {
         onSuccess?.();
-        if (nextHref) window.location.assign(nextHref);
+        if (nextHref) {
+          window.location.assign(nextHref);
+          return;
+        }
+        // No redirect configured: say so, rather than leaving the filled-in
+        // form on screen as if nothing had happened.
+        setDone(true);
         return;
       }
       const body = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -83,17 +91,38 @@ export function VerifyEmailPage({
   }
 
   async function resend() {
+    if (resending) return;
+    if (!email.trim()) {
+      setResendMsg({ ok: false, text: "Enter your email first." });
+      return;
+    }
     setResendMsg(null);
+    setResending(true);
     try {
       const res = await fetch(resendAction, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
       });
-      setResendMsg(res.ok ? "A new code is on its way." : "Couldn't resend just yet — wait a moment.");
+      setResendMsg(
+        res.ok
+          ? { ok: true, text: "A new code is on its way." }
+          : { ok: false, text: "Couldn't resend just yet — wait a moment." },
+      );
     } catch {
-      setResendMsg("Couldn't resend — try again.");
+      setResendMsg({ ok: false, text: "Couldn't resend — try again." });
+    } finally {
+      setResending(false);
     }
+  }
+
+  if (done) {
+    return (
+      <main style={s.wrap}>
+        <h1 style={s.title}>Email verified</h1>
+        <p role="status" style={s.success}>Your email address is confirmed. You're all set.</p>
+      </main>
+    );
   }
 
   return (
@@ -118,16 +147,22 @@ export function VerifyEmailPage({
             autoComplete="one-time-code"
           />
         </label>
-        <button type="submit" disabled={submitting} style={s.button}>
+        <button type="submit" disabled={submitting} aria-busy={submitting} style={submitting ? { ...s.button, opacity: 0.7, cursor: "progress" } : s.button}>
           {submitting ? "Verifying…" : "Verify"}
         </button>
-        {error && <div style={s.error}>{error}</div>}
+        {error && <div role="alert" style={s.error}>{error}</div>}
       </form>
       <p style={s.footer}>
-        <button type="button" onClick={resend} style={{ ...s.link, background: "none", border: "none", cursor: "pointer", padding: 0 }}>
-          Resend code
+        <button
+          type="button"
+          onClick={resend}
+          disabled={resending}
+          style={{ ...s.link, background: "none", border: "none", cursor: resending ? "progress" : "pointer", padding: 0, font: "inherit", opacity: resending ? 0.6 : 1 }}
+        >
+          {resending ? "Sending…" : "Resend code"}
         </button>
-        {resendMsg && <span style={s.success}>{resendMsg}</span>}
+        {/* A failed resend is an error, not a green success message. */}
+        {resendMsg && <span role="status" style={resendMsg.ok ? s.success : { ...s.error, fontSize: 14 }}>{resendMsg.text}</span>}
       </p>
     </main>
   );

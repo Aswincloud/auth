@@ -58,7 +58,7 @@ export const defaultAuthStyles: Required<AuthPageStyles> = {
     cursor: "pointer",
   },
   error: { color: "#dc2626", fontSize: 13 },
-  success: { color: "#059669", fontSize: 14 },
+  success: { color: "#047857", fontSize: 14 }, // 5.5:1 on white (AA)
   footer: { marginTop: 16, color: "#6b7280", fontSize: 14, display: "flex", justifyContent: "space-between" },
   link: { color: "#2563eb", textDecoration: "none" },
 };
