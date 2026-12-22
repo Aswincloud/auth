@@ -216,6 +216,12 @@ export async function resetPassword(
   const user = await getUserById(db, userId);
   if (!user || (await securityStamp(user)) !== subject.slice(idx + 1)) return { ok: false, error: "invalid_token" };
   await updateUserPasswordHash(db, userId, await hashPassword(args.newPassword));
+  // The link was only ever sent to the account's address, so using it proves
+  // control of that inbox — the same proof a verification code gives. Mark the
+  // email verified and drop any outstanding code: a password left pending by
+  // someone's earlier signup call must never be applied over this one.
+  if (user.email_verified !== 1) await markEmailVerified(db, userId);
+  await deleteOtp(db, normEmail(user.email));
   return { ok: true, userId };
 }
 
@@ -238,6 +244,10 @@ export async function changePassword(
   // OAuth-only accounts set their first password without a current one (they're
   // already authenticated via the session the site issued at OAuth login).
   await updateUserPasswordHash(db, user.id, await hashPassword(args.newPassword));
+  // Drop any outstanding code so a password left pending by an earlier signup
+  // call can't later replace the one just chosen. (An unverified user simply
+  // requests a fresh code to verify.)
+  await deleteOtp(db, normEmail(user.email));
   return { ok: true };
 }
 
@@ -319,6 +329,7 @@ export async function confirmEmailChange(
   if (!res.ok) return { ok: false, error: "email_taken" };
   // A newly confirmed email is verified by definition.
   await markEmailVerified(db, userId);
+  await deleteOtp(db, normEmail(oldEmail)); // nothing stays keyed to the address this account left
   if (args.sendEmail && normEmail(oldEmail) !== normEmail(newEmail)) {
     try {
       await args.sendEmail({ to: oldEmail, ...emailChangedNoticeEmail({ newEmail, appName: args.appName }) });

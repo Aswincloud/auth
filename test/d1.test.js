@@ -545,3 +545,36 @@ test("confirmEmailChange still succeeds when the notice can't be sent", async ()
   const r = await confirmEmailChange(db, { token: tokenFrom(c.sent[0]), secret: SECRET, sendEmail: async () => { throw new Error("smtp down"); } });
   assert.deepEqual(r, { ok: true, userId: "uf2", email: "new2@x.com" });
 });
+
+test("a password reset can't be overwritten by a password left pending at signup", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "pr@x.com", password: "firstpass1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "upr" });
+  db._otps.get("pr@x.com").created_at -= 3600;
+  // A second signup call leaves a different password pending with a live code.
+  await signup(db, { email: "pr@x.com", password: "otherpass1", secret: SECRET, sendEmail: c.sendEmail });
+  const staleCode = codeFrom(c.sent.at(-1));
+  // The inbox owner resets the password via the emailed link.
+  await requestPasswordReset(db, { email: "pr@x.com", secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" });
+  const r = await resetPassword(db, { token: tokenFrom(c.sent.at(-1)), newPassword: "resetpass1", secret: SECRET });
+  assert.equal(r.ok, true);
+  assert.equal((await getUserById(db, "upr")).email_verified, 1, "using the emailed link proves the inbox");
+  assert.equal(db._otps.get("pr@x.com"), undefined, "outstanding code and pending password are gone");
+  assert.equal((await verifyOtp(db, { email: "pr@x.com", code: staleCode, secret: SECRET })).error, "invalid_code");
+  assert.ok(await verifyPassword("resetpass1", await passwordOf(db, "upr")));
+});
+
+test("changePassword drops a pending signup password too", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "cp@x.com", password: "firstpass1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ucp" });
+  db._otps.get("cp@x.com").created_at -= 3600;
+  await signup(db, { email: "cp@x.com", password: "otherpass1", secret: SECRET, sendEmail: c.sendEmail });
+  assert.equal((await changePassword(db, { userId: "ucp", currentPassword: "firstpass1", newPassword: "chosenpass1" })).ok, true);
+  // Verifying afterwards (fresh code) keeps the password the user just chose.
+  await resendOtp(db, { email: "cp@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.equal((await verifyOtp(db, { email: "cp@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  assert.ok(await verifyPassword("chosenpass1", await passwordOf(db, "ucp")));
+});
