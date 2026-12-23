@@ -20,6 +20,8 @@ export function makeFakeDb() {
     // ---- users ----
     if (q.startsWith("INSERT INTO users")) {
       const [id, email, password_hash, email_verified, is_admin, name, created_at] = args;
+      // Mirrors the UNIQUE COLLATE NOCASE index on users.email.
+      if (byEmail(email)) throw new Error("D1_ERROR: UNIQUE constraint failed: users.email: SQLITE_CONSTRAINT");
       users.set(id, { id, email, password_hash, email_verified, is_admin, name, created_at });
       return { first: null, all: [] };
     }
@@ -36,6 +38,8 @@ export function makeFakeDb() {
       return {};
     }
     if (q.includes("UPDATE users SET email =")) {
+      const taken = byEmail(args[0]);
+      if (taken && taken.id !== args[1]) throw new Error("D1_ERROR: UNIQUE constraint failed: users.email: SQLITE_CONSTRAINT");
       const u = users.get(args[1]); if (u) u.email = args[0];
       return {};
     }
@@ -86,12 +90,14 @@ export function makeFakeDb() {
       return {};
     }
     if (q.startsWith("INSERT INTO otp_codes")) {
-      const [email, code_hash, expires_at, created_at, pending_password_hash, now] = args;
+      const [email, code_hash, expires_at, created_at, pending_password_hash, now, keepPending] = args;
       const key = String(email).toLowerCase();
       const prev = otps.get(key);
-      // Mirrors the ON CONFLICT: keep attempts while the previous code is live.
+      // Mirrors the ON CONFLICT: keep attempts while the previous code is live,
+      // and keep the pending password when asked to (a resend).
       const attempts = prev && prev.expires_at > now ? prev.attempts : 0;
-      otps.set(key, { email, code_hash, expires_at, attempts, created_at, pending_password_hash: pending_password_hash ?? null });
+      const pending = prev && keepPending === 1 ? prev.pending_password_hash : pending_password_hash ?? null;
+      otps.set(key, { email, code_hash, expires_at, attempts, created_at, pending_password_hash: pending });
       return {};
     }
     if (q.includes("UPDATE otp_codes SET attempts = attempts + 1 WHERE email = ? AND attempts < ?")) {

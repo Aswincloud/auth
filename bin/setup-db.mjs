@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @aswincloud/auth — one-shot D1 setup for a NEW site.
 //
-//   npx @aswincloud/auth setup-db <db-name> [--local]
+//   npx aswincloud-auth-setup-db <db-name> [--local]
 //
 // Does the whole dance:
 //   1. wrangler d1 create <db-name>      (skips if it already exists)
@@ -23,7 +23,7 @@ const local = args.includes("--local");
 const name = args.find((a) => !a.startsWith("--"));
 
 if (!name) {
-  console.error("usage: npx @aswincloud/auth setup-db <db-name> [--local]");
+  console.error("usage: npx aswincloud-auth-setup-db <db-name> [--local]");
   process.exit(1);
 }
 

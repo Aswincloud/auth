@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_oauth_identities_user ON oauth_identities(user_id
 CREATE TABLE IF NOT EXISTS otp_codes (
   email      TEXT PRIMARY KEY COLLATE NOCASE,
   code_hash  TEXT NOT NULL,                              -- sha256(code|pepper)
-  expires_at INTEGER NOT NULL,                           -- epoch ms
+  expires_at INTEGER NOT NULL,                           -- epoch seconds
   attempts   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   pending_password_hash TEXT                             -- set at re-signup, applied on verify

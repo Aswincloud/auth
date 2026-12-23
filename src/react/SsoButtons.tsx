@@ -71,7 +71,7 @@ export function SsoButtons({
 
   return (
     <div style={{ marginBottom: 20 }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div role="group" aria-label="Sign in with a provider" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {providers.map((p) => (
           <a key={p} href={`${base}/${p}/start`} style={{ ...BUTTON, ...(styles?.button ?? {}) }}>
             <ProviderIcon p={p} />
@@ -83,9 +83,9 @@ export function SsoButtons({
       </div>
       {divider && (
         <div style={{ ...DIVIDER, ...(styles?.divider ?? {}) }}>
-          <span style={{ flex: 1, height: 1, background: "#e5e7eb" }} />
+          <span aria-hidden="true" style={{ flex: 1, height: 1, background: "#e5e7eb" }} />
           <span>or</span>
-          <span style={{ flex: 1, height: 1, background: "#e5e7eb" }} />
+          <span aria-hidden="true" style={{ flex: 1, height: 1, background: "#e5e7eb" }} />
         </div>
       )}
     </div>
@@ -112,7 +112,7 @@ const DIVIDER: CSSProperties = {
   alignItems: "center",
   gap: 12,
   margin: "20px 0",
-  color: "#9ca3af",
+  color: "#6b7280", // 4.8:1 on white (AA); the previous #9ca3af was 2.5:1
   fontSize: 12,
   textTransform: "uppercase",
   letterSpacing: "0.08em",

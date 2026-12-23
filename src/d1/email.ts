@@ -93,6 +93,21 @@ export function emailChangeEmail(args: { confirmUrl: string; newEmail: string; t
   };
 }
 
+/** Sent to the OLD address after an email change, so a change the owner didn't make is noticed. */
+export function emailChangedNoticeEmail(args: { newEmail: string; appName?: string }): EmailTemplate {
+  const appName = args.appName ?? "Your account";
+  return {
+    subject: `Your ${appName} email address was changed`,
+    html: shell({
+      appName,
+      heading: "Your email address was changed",
+      preheader: "If this wasn't you, act now.",
+      bodyHtml: `<p style="margin:0 0 18px;">The email address for your ${escapeHtml(appName)} account was changed to <strong>${escapeHtml(args.newEmail)}</strong>. This address no longer signs in to it.</p><p style="margin:0;color:#6b7280;font-size:13px;">If you made this change, there's nothing to do. If you didn't, contact support immediately.</p>`,
+    }),
+    text: `The email address for your ${appName} account was changed to ${args.newEmail}. If this wasn't you, contact support immediately.`,
+  };
+}
+
 export function accountDeletedEmail(args: { appName?: string }): EmailTemplate {
   const appName = args.appName ?? "Your account";
   return {

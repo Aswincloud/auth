@@ -115,7 +115,7 @@ return startOAuth(oauth, provider);   // 302 to provider + signed CSRF state coo
 
 // GET /api/auth/oauth/:provider/callback
 const r = await handleOAuthCallback(oauth, provider, req);
-if (!r.ok) return Response.redirect(`${origin}/login?oauth_error=${r.error}`, 302);
+if (!r.ok) return Response.redirect(`${origin}/login?oauth_error=${encodeURIComponent(r.error)}`, 302);
 // r.user = { providerUserId, email, emailVerified } — verified by the provider.
 
 // Owner-only site: gate on the allowlist.
@@ -147,6 +147,11 @@ if (!emailAllowed({
 
 `parseAccessMode(raw)` normalizes the env string (unknown ⇒ `"owners"`, the safe
 default). Pure and zero-dep.
+
+> **Set `OWNER_EMAILS` when you use `"owners"` mode.** `isOwner` treats an
+> _empty_ allowlist as "any authenticated email" (the behaviour the original
+> sites relied on), so `"owners"` with no owners configured lets everyone in.
+> In `"domain"` mode an empty owners list adds nobody.
 
 ## Central OAuth broker (relay)
 
@@ -248,6 +253,31 @@ if (!r.ok) return json({ error: r.error }, 400);
 const v = await verifyOtp(env.DB, { email, code, secret: env.TOKEN_SECRET });
 if (v.ok) setCookie(await createSessionCookie(session, v.userId));
 ```
+
+**Pass the password at verification.** Anyone can call `signup` for an address
+they don't own, so the code alone proves who controls the inbox, not who chose
+the password. Give `verifyOtp` the password typed by the person entering the
+code and a still-unverified account is set to that one (a verified account's
+password is never touched):
+
+```ts
+const v = await verifyOtp(env.DB, { email, code, password, secret: env.TOKEN_SECRET });
+// <VerifyEmailPage password={passwordFromSignupForm} /> POSTs { email, code, password }
+```
+
+**Email changes.** Changing the email and then resetting the password takes
+over an account, so pass `currentPassword` to `requestEmailChange` to
+re-authenticate the request, and `sendEmail` to `confirmEmailChange` so the old
+address is told about the change (`emailChangedNoticeEmail`). Both are optional.
+
+`resendOtp` re-issues the code with the same guess budget, but **clears any
+password a re-signup left pending**: anyone can call `signup` for an unverified
+address, so that password may not be the inbox owner's. To let the person who
+enters the code choose the password, pass `password` to `verifyOtp` (and to
+`VerifyEmailPage`). `handleOAuthCallback` and these flows return error
+codes rather than throwing on bad input; a `provider_error:<code>` is reduced to
+`[A-Za-z0-9_.-]` and at most 64 characters, but still `encodeURIComponent` it
+before putting it in a redirect URL.
 
 Pure email templates ship too (`passwordResetEmail`, `verifyEmail`, `otpEmail`,
 `emailChangeEmail`, `accountDeletedEmail`) returning `{ subject, html, text }` —

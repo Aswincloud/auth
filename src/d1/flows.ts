@@ -18,6 +18,7 @@ import {
   deleteUser,
   countAdmins,
   upsertOtp,
+  isUniqueViolation,
   getOtp,
   claimOtpAttempt,
   deleteOtp,
@@ -25,7 +26,7 @@ import {
 import { securityStamp } from "./stamp.js";
 import { generateOtp, hashOtp, otpHashEquals, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS } from "./otp.js";
 import { OAUTH_ONLY_HASH, hasRealPassword, type D1Database, type EmailSender } from "./types.js";
-import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, type EmailTemplate } from "./email.js";
+import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, emailChangedNoticeEmail, type EmailTemplate } from "./email.js";
 
 export type Result<E extends string, T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: E };
 
@@ -37,7 +38,27 @@ export type RenderOtp = (args: { code: string; ttlMinutes: number }) => EmailTem
 export type RenderReset = (args: { resetUrl: string; ttlHours: number }) => EmailTemplate;
 export type RenderEmailChange = (args: { confirmUrl: string; newEmail: string; ttlHours: number }) => EmailTemplate;
 
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/**
+ * Same shape the old pattern accepted — local@domain.tld, exactly one "@", no
+ * whitespace, a dot inside the domain with something on both sides — checked
+ * with plain string operations so the cost is linear in the input (the regex
+ * form could backtrack polynomially on crafted input).
+ */
+function isValidEmail(email: string): boolean {
+  if (email.length === 0 || email.length > 254) return false;
+  for (let i = 0; i < email.length; i++) {
+    const c = email.charCodeAt(i);
+    // ASCII whitespace/controls plus the Unicode spaces \s also covers.
+    if (c <= 32 || c === 0x7f || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+        c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff) return false;
+  }
+  const at = email.indexOf("@");
+  if (at <= 0 || at !== email.lastIndexOf("@")) return false;
+  const domain = email.slice(at + 1);
+  const dot = domain.indexOf(".");
+  // A dot that is neither the first nor the last character of the domain.
+  return dot > 0 && domain.lastIndexOf(".") < domain.length - 1;
+}
 const MIN_PASSWORD = 8;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const normEmail = (e: string) => e.trim().toLowerCase();
@@ -49,7 +70,7 @@ export async function signup(
   args: { email: string; password: string; secret: string; sendEmail: EmailSender; appName?: string; otpTtlSeconds?: number; newUserId?: () => string; renderOtp?: RenderOtp },
 ): Promise<Result<"invalid_email" | "weak_password" | "send_failed", { status: "pending_verification" }>> {
   const email = normEmail(args.email);
-  if (!EMAIL_RE.test(email)) return { ok: false, error: "invalid_email" };
+  if (!isValidEmail(email)) return { ok: false, error: "invalid_email" };
   if (args.password.length < MIN_PASSWORD) return { ok: false, error: "weak_password" };
 
   const existing = await getUserByEmail(db, email);
@@ -68,7 +89,15 @@ export async function signup(
     if (existing.email_verified !== 1) pending = hash;
   } else {
     const id = (args.newUserId ?? newUlid)();
-    await createUser(db, { id, email, passwordHash: hash });
+    try {
+      await createUser(db, { id, email, passwordHash: hash });
+    } catch (e) {
+      // Two signups for the same new address raced and the other one created
+      // the row first. It is also sending the code, so answer exactly as for
+      // any existing account instead of surfacing a raw UNIQUE error.
+      if (isUniqueViolation(e)) return { ok: true, status: "pending_verification" };
+      throw e;
+    }
   }
 
   const code = generateOtp();
@@ -84,10 +113,26 @@ export async function signup(
   return { ok: true, status: "pending_verification" };
 }
 
+/**
+ * Verify the emailed code and mark the account verified.
+ *
+ * `password` (optional, recommended): the password typed by the person
+ * entering the code. When given, a still-unverified account is set to THIS
+ * password on success, and any password left pending by a `signup` call is
+ * ignored. The code proves control of the inbox, but anyone can call `signup`
+ * for an address; passing the password here means the inbox owner — not the
+ * most recent signup caller — decides the account's password. It never changes
+ * the password of an already-verified account.
+ */
 export async function verifyOtp(
   db: D1Database,
-  args: { email: string; code: string; secret: string },
-): Promise<Result<"too_many_attempts" | "invalid_code", { userId: string; email: string }>> {
+  args: { email: string; code: string; secret: string; password?: string },
+): Promise<Result<"too_many_attempts" | "invalid_code" | "weak_password", { userId: string; email: string }>> {
+  // Checked before anything else so it reveals nothing about the account and
+  // doesn't spend a guess.
+  if (args.password !== undefined && (typeof args.password !== "string" || args.password.length < MIN_PASSWORD)) {
+    return { ok: false, error: "weak_password" };
+  }
   // One error for "no such account", "no code", "expired" and "wrong code", so
   // the response doesn't reveal whether an account exists.
   const email = normEmail(args.email);
@@ -100,13 +145,20 @@ export async function verifyOtp(
   // all pass a "fewer than N attempts" check.
   if (!(await claimOtpAttempt(db, email, OTP_MAX_ATTEMPTS))) return { ok: false, error: "too_many_attempts" };
 
-  const candidate = await hashOtp(args.code, args.secret);
+  // Codes get pasted with stray spaces ("123 456", trailing newline); only the
+  // digits are part of the code.
+  const candidate = await hashOtp(String(args.code).replace(/\s/g, ""), args.secret);
   if (!otpHashEquals(candidate, otp.code_hash)) return { ok: false, error: "invalid_code" };
 
   // The password chosen at a re-signup of an unverified account takes effect
   // only now that the caller has proved they control the inbox.
-  if (otp.pending_password_hash && user.email_verified !== 1) {
-    await updateUserPasswordHash(db, user.id, otp.pending_password_hash);
+  if (user.email_verified !== 1) {
+    if (args.password !== undefined) {
+      // The verifier's own password wins over anything a signup call left behind.
+      await updateUserPasswordHash(db, user.id, await hashPassword(args.password));
+    } else if (otp.pending_password_hash) {
+      await updateUserPasswordHash(db, user.id, otp.pending_password_hash);
+    }
   }
   await markEmailVerified(db, user.id);
   await deleteOtp(db, email);
@@ -126,7 +178,13 @@ export async function resendOtp(
 
   const code = generateOtp();
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
-  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl);
+  // A resend clears any password a re-signup left pending. Anyone can call
+  // signup for an unverified address, so a pending password may be a third
+  // party's; keeping it across a resend would let the inbox owner's "resend" +
+  // code apply it. The account keeps its original signup password instead. Sites
+  // that want the verifier's chosen password applied should pass `password` to
+  // verifyOtp (the inbox owner decides; nothing pending is used).
+  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null);
   const ttlMinutes = Math.round(ttl / 60);
   const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
   try {
@@ -180,6 +238,12 @@ export async function resetPassword(
   const user = await getUserById(db, userId);
   if (!user || (await securityStamp(user)) !== subject.slice(idx + 1)) return { ok: false, error: "invalid_token" };
   await updateUserPasswordHash(db, userId, await hashPassword(args.newPassword));
+  // The link was only ever sent to the account's address, so using it proves
+  // control of that inbox — the same proof a verification code gives. Mark the
+  // email verified and drop any outstanding code: a password left pending by
+  // someone's earlier signup call must never be applied over this one.
+  if (user.email_verified !== 1) await markEmailVerified(db, userId);
+  await deleteOtp(db, normEmail(user.email));
   return { ok: true, userId };
 }
 
@@ -202,6 +266,10 @@ export async function changePassword(
   // OAuth-only accounts set their first password without a current one (they're
   // already authenticated via the session the site issued at OAuth login).
   await updateUserPasswordHash(db, user.id, await hashPassword(args.newPassword));
+  // Drop any outstanding code so a password left pending by an earlier signup
+  // call can't later replace the one just chosen. (An unverified user simply
+  // requests a fresh code to verify.)
+  await deleteOtp(db, normEmail(user.email));
   return { ok: true };
 }
 
@@ -217,14 +285,28 @@ export async function changeUsername(
 
 // ---- self-service email change (token-verified, no admin) ------------------
 
+/**
+ * Start an email change: emails a confirm link to the NEW address.
+ *
+ * `currentPassword` (optional, recommended): re-authenticate the change. An
+ * email change followed by a password reset hands over the whole account, so a
+ * borrowed or stolen session alone should not be enough to start one. When
+ * passed, it must match for accounts that have a password (OAuth-only accounts
+ * have none to check); when omitted, behaviour is as before.
+ */
 export async function requestEmailChange(
   db: D1Database,
-  args: { userId: string; newEmail: string; secret: string; sendEmail: EmailSender; appUrl: string; confirmPath?: string; ttlSeconds?: number; appName?: string; renderEmailChange?: RenderEmailChange },
-): Promise<Result<"not_found" | "invalid_email" | "same_as_current" | "email_taken" | "send_failed", { status: "sent" }>> {
+  args: { userId: string; newEmail: string; secret: string; sendEmail: EmailSender; appUrl: string; confirmPath?: string; ttlSeconds?: number; appName?: string; renderEmailChange?: RenderEmailChange; currentPassword?: string },
+): Promise<Result<"not_found" | "invalid_email" | "same_as_current" | "email_taken" | "send_failed" | "invalid_credentials", { status: "sent" }>> {
   const newEmail = normEmail(args.newEmail);
-  if (!EMAIL_RE.test(newEmail)) return { ok: false, error: "invalid_email" };
+  if (!isValidEmail(newEmail)) return { ok: false, error: "invalid_email" };
   const user = await getUserById(db, args.userId);
   if (!user) return { ok: false, error: "not_found" };
+  if (args.currentPassword !== undefined && hasRealPassword(user)) {
+    if (!(await verifyPassword(String(args.currentPassword), user.password_hash))) {
+      return { ok: false, error: "invalid_credentials" };
+    }
+  }
   if (normEmail(user.email) === newEmail) return { ok: false, error: "same_as_current" };
   const taken = await getUserByEmail(db, newEmail);
   if (taken) return { ok: false, error: "email_taken" };
@@ -246,9 +328,16 @@ export async function requestEmailChange(
   return { ok: true, status: "sent" };
 }
 
+/**
+ * Complete an email change from the confirm link.
+ *
+ * Pass `sendEmail` to also notify the OLD address that the account's email was
+ * changed (best-effort; a failed send never fails the change). That notice is
+ * how an owner finds out about a change they didn't make.
+ */
 export async function confirmEmailChange(
   db: D1Database,
-  args: { token: string; secret: string },
+  args: { token: string; secret: string; sendEmail?: EmailSender; appName?: string },
 ): Promise<Result<"invalid_token" | "email_taken", { userId: string; email: string }>> {
   const subject = await verifyToken(args.secret, args.token, "email_change");
   if (!subject) return { ok: false, error: "invalid_token" };
@@ -257,10 +346,19 @@ export async function confirmEmailChange(
   if (!userId || !stamp || !newEmail) return { ok: false, error: "invalid_token" };
   const user = await getUserById(db, userId);
   if (!user || (await securityStamp(user)) !== stamp) return { ok: false, error: "invalid_token" };
+  const oldEmail = user.email;
   const res = await updateUserEmail(db, userId, newEmail);
   if (!res.ok) return { ok: false, error: "email_taken" };
   // A newly confirmed email is verified by definition.
   await markEmailVerified(db, userId);
+  await deleteOtp(db, normEmail(oldEmail)); // nothing stays keyed to the address this account left
+  if (args.sendEmail && normEmail(oldEmail) !== normEmail(newEmail)) {
+    try {
+      await args.sendEmail({ to: oldEmail, ...emailChangedNoticeEmail({ newEmail, appName: args.appName }) });
+    } catch {
+      // best-effort
+    }
+  }
   return { ok: true, userId, email: newEmail };
 }
 
@@ -293,6 +391,9 @@ export async function removeUser(
   }
 
   await deleteUser(db, user.id);
+  // Drop any outstanding code (and the password pending with it) so nothing
+  // tied to the deleted account lingers for a later signup with this address.
+  await deleteOtp(db, normEmail(user.email));
   if (args.sendEmail) {
     const { accountDeletedEmail } = await import("./email.js");
     const tpl = accountDeletedEmail({ appName: args.appName });

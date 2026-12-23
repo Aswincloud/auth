@@ -109,7 +109,8 @@ export function LoginPage({
 
   return (
     <main style={s.wrap}>
-      <h1 style={s.title}>{title}</h1>
+      {/* With no subtitle the title would sit 6px above the form; give it the subtitle's gap. */}
+      <h1 style={subtitle ? s.title : { ...s.title, marginBottom: styles?.title?.marginBottom ?? 28 }}>{title}</h1>
       {subtitle && <p style={s.subtitle}>{subtitle}</p>}
       {ssoSlot}
       <form onSubmit={handle} style={s.form}>
@@ -135,10 +136,10 @@ export function LoginPage({
             autoComplete="current-password"
           />
         </label>
-        <button type="submit" disabled={submitting} style={s.button}>
+        <button type="submit" disabled={submitting} aria-busy={submitting} style={submitting ? { ...s.button, opacity: 0.7, cursor: "progress" } : s.button}>
           {submitting ? "Signing in…" : "Sign in"}
         </button>
-        {error && <div style={s.error}>{error}</div>}
+        {error && <div role="alert" style={s.error}>{error}</div>}
       </form>
       {(signupHref || forgotHref) && (
         <p style={s.footer}>

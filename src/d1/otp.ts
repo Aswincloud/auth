@@ -7,10 +7,15 @@ export const OTP_TTL_SECONDS = 10 * 60;
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_RESEND_COOLDOWN_SECONDS = 60;
 
-/** 6 digits, leading zeros preserved, crypto-random (no Math.random bias). */
+/** 6 digits, leading zeros preserved, crypto-random and uniform. */
 export function generateOtp(): string {
+  // 2^32 is not a multiple of 10^6, so a plain modulo would make the lowest
+  // codes slightly likelier. Redraw the rare values above the last full block.
+  const LIMIT = 4_294_000_000; // largest multiple of 1_000_000 that fits in 32 bits
   const buf = new Uint32Array(1);
-  crypto.getRandomValues(buf);
+  do {
+    crypto.getRandomValues(buf);
+  } while ((buf[0] as number) >= LIMIT);
   return ((buf[0] as number) % 1_000_000).toString().padStart(6, "0");
 }
 

@@ -451,3 +451,102 @@ test("relay: emailVerified:false round-trips; verified relays are byte-identical
   assert.equal("v" in (await payloadOf(b)), false);
   assert.equal((await verifyRelay("s", a)).emailVerified, true, "old-format relays read as verified");
 });
+
+// ---------------------------------------------------------------- hardening: hostile input never throws
+test("readCookie: malformed percent-encoding reads as no cookie instead of throwing", () => {
+  const req = new Request("https://x", { headers: { Cookie: "a=1; sess=%E0%A4%A; b=2" } });
+  assert.equal(readCookie(req, "sess"), null);
+  assert.equal(readCookie(req, "b"), "2");
+});
+
+test("readCookie: exact name match, tolerant spacing, '=' inside the value", () => {
+  const req = new Request("https://x", { headers: { Cookie: "xsess=no;sess=a.b=c ;  other=hello%20world" } });
+  assert.equal(readCookie(req, "sess"), "a.b=c");
+  assert.equal(readCookie(req, "other"), "hello world");
+  assert.equal(readCookie(req, "ses"), null);
+  assert.equal(readCookie(req, "s.ss"), null, "the name is a literal, not a pattern");
+  assert.equal(readCookie(new Request("https://x"), "sess"), null);
+});
+
+test("readSession: a garbage session cookie is just 'not signed in'", async () => {
+  const cfg = { secret: "s3cret", cookieName: "sess" };
+  for (const v of ["%", "%zz.%zz", "a.b.c", "....", "=", "%E0%A4%A"]) {
+    const req = new Request("https://x", { headers: { Cookie: `sess=${v}` } });
+    assert.equal(await readSession(cfg, req), null, v);
+  }
+});
+
+test("an empty or missing secret fails closed", async () => {
+  await assert.rejects(() => signToken("", "u1", "session", 60), /secret is empty/);
+  await assert.rejects(() => signToken(undefined, "u1", "session", 60), /secret is empty/);
+  const t = await signToken("real-secret", "u1", "session", 60);
+  assert.equal(await verifyToken("", t, "session"), null);
+  assert.equal(await verifyToken(undefined, t, "session"), null);
+  const req = new Request("https://x", { headers: { Cookie: `sess=${t}` } });
+  assert.equal(await readSession({ secret: undefined, cookieName: "sess" }, req), null);
+});
+
+test("verifyToken only returns string subjects", async () => {
+  // A validly signed payload that is not the expected shape is still invalid.
+  const { createHmac } = await import("node:crypto");
+  const forge = (obj) => {
+    const body = b64urlEncodeString(JSON.stringify(obj));
+    return `${body}.${createHmac("sha256", "k").update(body).digest("base64url")}`;
+  };
+  assert.equal(await verifyToken("k", forge({ s: "ok", p: "session" }), "session"), "ok");
+  assert.equal(await verifyToken("k", forge({ s: { a: 1 }, p: "session" }), "session"), null);
+  assert.equal(await verifyToken("k", forge(null), "session"), null);
+});
+
+test("callback: the provider error code is reduced to a safe token", async () => {
+  const hostile = encodeURIComponent("x&next=//evil.example/<script>\r\nSet-Cookie: a=b");
+  const r = await handleOAuthCallback(OAUTH, "google", new Request(`https://site.com/cb?error=${hostile}`));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /^provider_error:[A-Za-z0-9_.-]+$/);
+  const long = await handleOAuthCallback(OAUTH, "google", new Request(`https://site.com/cb?error=${"a".repeat(500)}`));
+  assert.equal(long.error.length, "provider_error:".length + 64);
+});
+
+test("callback: a provider profile with no email or id is userinfo_failed, not a throw", async () => {
+  const run = async (profile) => {
+    const state = await signToken(OAUTH.stateSecret, "nonce-1", "oauth_state", 600);
+    const req = new Request(`https://site.com/cb?code=abc&state=${encodeURIComponent(state)}`, {
+      headers: { cookie: `oauth_state=${state}` },
+    });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) =>
+      String(url).includes("/token") ? Response.json({ access_token: "at" }) : Response.json(profile);
+    try {
+      return await handleOAuthCallback(OAUTH, "google", req);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  assert.deepEqual(await run({ sub: "g-1" }), { ok: false, error: "userinfo_failed" });
+  assert.deepEqual(await run({ email: "a@b.com", email_verified: true }), { ok: false, error: "userinfo_failed" });
+  const ok = await run({ sub: "g-1", email: " Mixed@Example.com ", email_verified: true });
+  assert.deepEqual(ok, { ok: true, user: { providerUserId: "g-1", email: "mixed@example.com", emailVerified: true } });
+});
+
+test("oauth state is bound to the provider it was issued for", async () => {
+  const start = await startOAuth(OAUTH, "google");
+  const state = new URL(start.headers.get("Location")).searchParams.get("state");
+  assert.match(await verifyToken(OAUTH.stateSecret, state, "oauth_state"), /^google:/);
+  const mk = () => new Request(`https://site.com/cb?code=abc&state=${encodeURIComponent(state)}`, { headers: { cookie: `oauth_state=${state}` } });
+  const realFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched++; return new Response("no", { status: 400 }); };
+  try {
+    assert.deepEqual(await handleOAuthCallback(OAUTH, "github", mk()), { ok: false, error: "bad_state" });
+    assert.equal(fetched, 0, "refused before any code exchange");
+    // On its own provider the state passes and the flow reaches the token exchange.
+    assert.equal((await handleOAuthCallback(OAUTH, "google", mk())).error, "token_exchange_failed");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("verifyPassword: an undecodable stored hash is a failed check, not a throw", async () => {
+  assert.equal(await verifyPassword("x", "pbkdf2$100000$!!not base64!!$%%%"), false);
+  assert.equal(await verifyPassword("x", "pbkdf2$100000$$"), false);
+});

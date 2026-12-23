@@ -49,6 +49,7 @@ export {
   verifyEmail,
   otpEmail,
   emailChangeEmail,
+  emailChangedNoticeEmail,
   accountDeletedEmail,
 } from "./email.js";
 export type { EmailTemplate } from "./email.js";

@@ -2,7 +2,7 @@
 // ?token (or a prop), POSTs { token, password } to your endpoint (→ resetPassword
 // flow). No next/* — token comes from window.location, not useSearchParams.
 
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { defaultAuthStyles, type AuthPageStyles } from "./styles.js";
 
 export interface ResetPasswordPageProps {
@@ -26,6 +26,13 @@ function readTokenFromUrl(): string {
   return new URLSearchParams(window.location.search).get("token") ?? "";
 }
 
+// The URL is only known in the browser. Reading it through
+// useSyncExternalStore gives the server render (and the hydration pass) a
+// distinct "not known yet" value, so a server-rendered page neither flashes
+// "this link is missing its token" nor trips a hydration mismatch.
+const noSubscribe = () => () => {};
+const tokenNotKnownYet = () => null;
+
 function defaultMapError(error: string | undefined): string {
   if (error === "invalid_token") return "This reset link is invalid or has expired.";
   if (error === "weak_password") return "Password must be at least 8 characters.";
@@ -43,18 +50,28 @@ export function ResetPasswordPage({
   mapError = defaultMapError,
   styles,
 }: ResetPasswordPageProps) {
-  const tok = token ?? readTokenFromUrl();
+  const urlToken = useSyncExternalStore(noSubscribe, readTokenFromUrl, tokenNotKnownYet);
+  const tok = token ?? urlToken;
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const s = { ...defaultAuthStyles, ...(styles ?? {}) } as Required<AuthPageStyles>;
 
+  if (tok === null) {
+    // Server render / hydration without a `token` prop: nothing to say yet.
+    return (
+      <main style={s.wrap}>
+        <h1 style={s.title}>{title}</h1>
+      </main>
+    );
+  }
+
   if (!tok) {
     return (
       <main style={s.wrap}>
         <h1 style={s.title}>{title}</h1>
-        <p style={s.error}>This reset link is missing its token.</p>
+        <p role="alert" style={s.error}>This reset link is missing its token.</p>
         {forgotHref && (
           <p style={s.footer}><a href={forgotHref} style={s.link}>Request a new link</a></p>
         )}
@@ -98,7 +115,7 @@ export function ResetPasswordPage({
     return (
       <main style={s.wrap}>
         <h1 style={s.title}>Password updated</h1>
-        <p style={s.success}>Your password has been changed. You can sign in now.</p>
+        <p role="status" style={s.success}>Your password has been changed. You can sign in now.</p>
         {loginHref && <p style={s.footer}><a href={loginHref} style={s.link}>Go to sign in</a></p>}
       </main>
     );
@@ -106,16 +123,18 @@ export function ResetPasswordPage({
 
   return (
     <main style={s.wrap}>
-      <h1 style={s.title}>{title}</h1>
+      {/* This page has no subtitle, so the title carries the gap above the form. */}
+      <h1 style={{ ...s.title, marginBottom: styles?.title?.marginBottom ?? 28 }}>{title}</h1>
       <form onSubmit={handle} style={s.form}>
         <label style={s.label}>
           New password
           <input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} style={s.input} autoComplete="new-password" />
+          <span>At least 8 characters.</span>
         </label>
-        <button type="submit" disabled={submitting} style={s.button}>
+        <button type="submit" disabled={submitting} aria-busy={submitting} style={submitting ? { ...s.button, opacity: 0.7, cursor: "progress" } : s.button}>
           {submitting ? "Updating…" : "Update password"}
         </button>
-        {error && <div style={s.error}>{error}{forgotHref && <> · <a href={forgotHref} style={s.link}>request a new link</a></>}</div>}
+        {error && <div role="alert" style={s.error}>{error}{forgotHref && <> · <a href={forgotHref} style={s.link}>request a new link</a></>}</div>}
       </form>
     </main>
   );

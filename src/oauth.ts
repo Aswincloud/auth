@@ -312,7 +312,9 @@ export async function startOAuth(cfg: OAuthConfig, provider: ProviderId): Promis
   }
   // State is a signed nonce; we verify the signature on callback (so a forged
   // cookie can't pass) AND that it matches the returned state param.
-  const state = await signToken(cfg.stateSecret, crypto.randomUUID(), STATE_PURPOSE, STATE_TTL_SECONDS);
+  // The provider is part of the signed subject, so a state issued for one
+  // provider is refused on another provider's callback (IdP mix-up).
+  const state = await signToken(cfg.stateSecret, `${provider}:${crypto.randomUUID()}`, STATE_PURPOSE, STATE_TTL_SECONDS);
   const url = buildAuthorizeUrl(cfg, provider, state);
   return new Response(null, {
     status: 302,
@@ -326,6 +328,23 @@ export async function startOAuth(cfg: OAuthConfig, provider: ProviderId): Promis
 /** Set-Cookie value that clears the state cookie. */
 export function clearStateCookie(cfg: OAuthConfig): string {
   return serializeCookie(stateCookieName(cfg), "", { maxAgeSeconds: 0 });
+}
+
+/**
+ * The provider's `?error=` value is whatever the request URL says, i.e. fully
+ * attacker-controlled, and callers commonly drop the returned code straight
+ * into a redirect URL or a page. Keep only what a real OAuth error code is made
+ * of (RFC 6749 §4.1.2.1 codes are short ASCII words) and cap the length.
+ */
+function safeErrorCode(raw: string): string {
+  let out = "";
+  for (const ch of raw.slice(0, 64)) {
+    const c = ch.charCodeAt(0);
+    const ok =
+      (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || ch === "_" || ch === "-" || ch === ".";
+    out += ok ? ch : "_";
+  }
+  return out;
 }
 
 export type OAuthCallbackResult =
@@ -350,7 +369,7 @@ export async function handleOAuthCallback(
 
   const url = new URL(req.url);
   const providerError = url.searchParams.get("error");
-  if (providerError) return { ok: false, error: `provider_error:${providerError}` };
+  if (providerError) return { ok: false, error: `provider_error:${safeErrorCode(providerError)}` };
 
   const code = url.searchParams.get("code");
   const stateParam = url.searchParams.get("state");
@@ -360,8 +379,13 @@ export async function handleOAuthCallback(
   // signed nonce (so neither a forged cookie nor a replayed param passes alone).
   const cookieState = readCookie(req, stateCookieName(cfg));
   if (!cookieState || cookieState !== stateParam) return { ok: false, error: "bad_state" };
-  const stateValid = (await verifyToken(cfg.stateSecret, stateParam, STATE_PURPOSE)) !== null;
-  if (!stateValid) return { ok: false, error: "bad_state" };
+  const stateSubject = await verifyToken(cfg.stateSecret, stateParam, STATE_PURPOSE);
+  if (stateSubject === null) return { ok: false, error: "bad_state" };
+  // States name the provider they were issued for ("<provider>:<nonce>"). A
+  // subject without a colon is a bare nonce from before that binding existed
+  // (a login in flight across an upgrade, at most 10 minutes old): accept it.
+  const colon = stateSubject.indexOf(":");
+  if (colon >= 0 && stateSubject.slice(0, colon) !== provider) return { ok: false, error: "bad_state" };
 
   let tokens: TokenResponse;
   try {
@@ -377,9 +401,16 @@ export async function handleOAuthCallback(
     return { ok: false, error: "userinfo_failed" };
   }
 
+  // A provider answering 200 without an id or an email (e.g. the email scope
+  // was not granted) is not an identity. Checked here so the caller never gets
+  // `undefined` in a field typed string, and this function keeps its promise
+  // not to throw.
+  if (typeof user.providerUserId !== "string" || !user.providerUserId) return { ok: false, error: "userinfo_failed" };
+  if (typeof user.email !== "string" || !user.email.trim()) return { ok: false, error: "userinfo_failed" };
+
   if (!user.emailVerified && cfg.requireVerifiedEmail !== false) {
     return { ok: false, error: "email_not_verified" };
   }
-  user.email = user.email.toLowerCase();
+  user.email = user.email.trim().toLowerCase();
   return { ok: true, user };
 }
