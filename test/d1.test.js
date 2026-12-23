@@ -390,21 +390,35 @@ test("securityStamp changes with the password; verifyPasswordOrDummy is false fo
   assert.equal(await verifyPasswordOrDummy("rightpass", await hashPassword("rightpass")), true);
 });
 
-test("resendOtp keeps the password pending from a re-signup", async () => {
+test("resendOtp drops a password a re-signup left pending (it may be a third party's)", async () => {
   const { verifyPassword } = await import("../dist/index.js");
   const db = makeFakeDb();
   const c = collector();
   await signup(db, { email: "r@x.com", password: "firstpass", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ur" });
   db._otps.get("r@x.com").created_at -= 3600;
   await signup(db, { email: "r@x.com", password: "secondpass", secret: SECRET, sendEmail: c.sendEmail });
-  // "Resend code" replaces the code, not the signup it belongs to.
+  // The second signup could come from anyone: a resend must not carry its password over.
   const rs = await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
   assert.equal(rs.ok, true);
-  assert.ok(db._otps.get("r@x.com").pending_password_hash, "pending password survives the resend");
+  assert.equal(db._otps.get("r@x.com").pending_password_hash, null, "pending password dropped by the resend");
   const r = await verifyOtp(db, { email: "r@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
   assert.equal(r.ok, true);
-  assert.ok(await verifyPassword("secondpass", await passwordOf(db, "ur")), "the re-signup password is the one applied");
-  assert.equal(await verifyPassword("firstpass", await passwordOf(db, "ur")), false);
+  assert.ok(await verifyPassword("firstpass", await passwordOf(db, "ur")), "the original signup password stays");
+  assert.equal(await verifyPassword("secondpass", await passwordOf(db, "ur")), false);
+});
+
+test("after a resend, the verifier's own password (verifyOtp password) is the one applied", async () => {
+  const { verifyPassword } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "v@x.com", password: "firstpass", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "uv" });
+  db._otps.get("v@x.com").created_at -= 3600;
+  await signup(db, { email: "v@x.com", password: "attackerpw", secret: SECRET, sendEmail: c.sendEmail });
+  await resendOtp(db, { email: "v@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  const r = await verifyOtp(db, { email: "v@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET, password: "ownerpass1" });
+  assert.equal(r.ok, true);
+  assert.ok(await verifyPassword("ownerpass1", await passwordOf(db, "uv")));
+  assert.equal(await verifyPassword("attackerpw", await passwordOf(db, "uv")), false);
 });
 
 test("resendOtp on a first signup (nothing pending) still verifies with the signup password", async () => {

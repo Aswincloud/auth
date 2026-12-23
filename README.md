@@ -270,8 +270,11 @@ over an account, so pass `currentPassword` to `requestEmailChange` to
 re-authenticate the request, and `sendEmail` to `confirmEmailChange` so the old
 address is told about the change (`emailChangedNoticeEmail`). Both are optional.
 
-`resendOtp` re-issues the code for the signup already in progress (same pending
-password, same guess budget). `handleOAuthCallback` and these flows return error
+`resendOtp` re-issues the code with the same guess budget, but **clears any
+password a re-signup left pending**: anyone can call `signup` for an unverified
+address, so that password may not be the inbox owner's. To let the person who
+enters the code choose the password, pass `password` to `verifyOtp` (and to
+`VerifyEmailPage`). `handleOAuthCallback` and these flows return error
 codes rather than throwing on bad input; a `provider_error:<code>` is reduced to
 `[A-Za-z0-9_.-]` and at most 64 characters, but still `encodeURIComponent` it
 before putting it in a redirect URL.

@@ -178,11 +178,13 @@ export async function resendOtp(
 
   const code = generateOtp();
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
-  // keepPending: a resend replaces the code, not the signup. Whatever password
-  // a re-signup left pending must still be the one applied on verification;
-  // dropping it here would silently leave the account on its older, unproven
-  // password.
-  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null, true);
+  // A resend clears any password a re-signup left pending. Anyone can call
+  // signup for an unverified address, so a pending password may be a third
+  // party's; keeping it across a resend would let the inbox owner's "resend" +
+  // code apply it. The account keeps its original signup password instead. Sites
+  // that want the verifier's chosen password applied should pass `password` to
+  // verifyOtp (the inbox owner decides; nothing pending is used).
+  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null);
   const ttlMinutes = Math.round(ttl / 60);
   const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
   try {

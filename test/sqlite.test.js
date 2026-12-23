@@ -48,22 +48,23 @@ function collector() {
 const codeFrom = (mail) => mail.text.match(/\b\d{6}\b/)[0];
 const tokenFrom = (mail) => new URL(mail.text.match(/https?:\S+/)[0]).searchParams.get("token");
 
-test("sqlite: signup → re-signup → resend → verify applies the pending password", { skip }, async () => {
+test("sqlite: signup → re-signup → resend → verify keeps the original password", { skip }, async () => {
   const db = makeDb();
   const c = collector();
   assert.equal((await signup(db, { email: "A@x.com", password: "firstpass1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "u1" })).ok, true);
   db._raw.exec("UPDATE otp_codes SET created_at = created_at - 3600");
   await signup(db, { email: "a@x.com", password: "secondpass1", secret: SECRET, sendEmail: c.sendEmail });
-  // Spend one guess, then resend: the budget and the pending password both carry over.
+  // Spend one guess, then resend: the guess budget carries over, the pending password does not.
   assert.equal((await verifyOtp(db, { email: "a@x.com", code: "000000", secret: SECRET })).ok, false);
   assert.equal((await resendOtp(db, { email: "a@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
   const otp = await getOtp(db, "A@X.COM"); // COLLATE NOCASE
-  assert.ok(otp.pending_password_hash);
+  assert.equal(otp.pending_password_hash, null);
   assert.equal(otp.attempts, 1);
   assert.deepEqual(await verifyOtp(db, { email: "a@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET }), { ok: true, userId: "u1", email: "A@x.com".toLowerCase() });
   const u = await getUserById(db, "u1");
   assert.equal(u.email_verified, 1);
-  assert.ok(await verifyPassword("secondpass1", u.password_hash));
+  assert.ok(await verifyPassword("firstpass1", u.password_hash));
+  assert.equal(await verifyPassword("secondpass1", u.password_hash), false);
   assert.equal(await getOtp(db, "a@x.com"), null);
 });
 
