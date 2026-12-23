@@ -163,9 +163,12 @@ export async function linkOAuthIdentity(
  * code is verified (see flows.signup). Pass null to leave none pending.
  *
  * `keepPending` re-issues the code WITHOUT touching whatever password is
- * already pending (the `pendingPasswordHash` argument is then ignored). A
- * "resend code" must use it: the new code replaces the old one for the same
- * signup, so it has to apply the same password when verified.
+ * already pending (the `pendingPasswordHash` argument is then ignored).
+ * `resendOtp` deliberately does NOT use it: anyone can call `signup` for an
+ * unverified address, so a pending password may be a third party's, and a
+ * resend clears it. Use `keepPending` only when the caller knows the pending
+ * password is the inbox owner's; the safe way to apply the verifier's own
+ * password is `verifyOtp({ password })`.
  */
 // Databases created before 0.6.0 lack otp_codes.pending_password_hash. Add it the
 // first time it's needed in this isolate, so a site upgrading the package
