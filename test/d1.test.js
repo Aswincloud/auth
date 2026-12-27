@@ -706,3 +706,33 @@ test("VerifyEmailPage: the email prop prefills the server render", () => {
   const html = renderToStaticMarkup(h(VerifyEmailPage, { email: "pre@x.com" }));
   assert.ok(html.includes('value="pre@x.com"'));
 });
+
+test("requestPasswordReset with waitUntil answers before the email is sent, for any address", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "uw", email: "wait@x.com", passwordHash: await hashPassword("password1") });
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sendEmail = async (m) => { await gate; sent.push(m); }; // a slow mail provider
+  const deferred = [];
+  const base = { secret: SECRET, sendEmail, appUrl: "https://s.com", waitUntil: (p) => deferred.push(p) };
+
+  // Returns while the provider is still "sending": the answer no longer waits on it.
+  assert.deepEqual(await requestPasswordReset(db, { ...base, email: "wait@x.com" }), { ok: true });
+  assert.equal(sent.length, 0);
+  assert.equal(deferred.length, 1, "the send was handed to waitUntil");
+  assert.deepEqual(await requestPasswordReset(db, { ...base, email: "nobody@x.com" }), { ok: true });
+  assert.equal(deferred.length, 1, "nothing to send for an unknown address");
+
+  release();
+  await Promise.all(deferred);
+  assert.equal(sent.length, 1);
+  const r = await resetPassword(db, { token: tokenFrom(sent[0]), newPassword: "password2", secret: SECRET });
+  assert.equal(r.ok, true, "the deferred link works");
+
+  // A failure in the background stays there.
+  const failing = [];
+  await requestPasswordReset(db, { ...base, email: "wait@x.com", sendEmail: async () => { throw new Error("smtp down"); }, waitUntil: (p) => failing.push(p) });
+  await requestPasswordReset(db, { ...base, email: "wait@x.com", secret: "", waitUntil: (p) => failing.push(p) });
+  assert.deepEqual(await Promise.all(failing), [undefined, undefined]);
+});

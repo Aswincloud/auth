@@ -252,6 +252,7 @@ const sendEmail: EmailSender = async ({ to, subject, html, text }) => {
 // POST /api/auth/forgot
 await requestPasswordReset(env.DB, {
   email, secret: env.TOKEN_SECRET, sendEmail, appUrl: origin,
+  waitUntil: ctx.waitUntil.bind(ctx), // send after responding, so timing doesn't reveal the account
 }); // always { ok: true } — no account enumeration
 
 // POST /api/auth/reset

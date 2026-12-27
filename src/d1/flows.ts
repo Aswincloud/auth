@@ -222,26 +222,41 @@ export async function resendOtp(
 /**
  * Always returns { ok: true } regardless of whether the email exists, to avoid
  * account enumeration, and swallows send errors for the same reason.
+ *
+ * `waitUntil` (optional, recommended on Workers): pass `ctx.waitUntil.bind(ctx)`.
+ * Sending the email takes far longer than finding no account, so when the send
+ * is awaited the response time tells a caller whether the address is
+ * registered. With `waitUntil` the email is sent after the function returns,
+ * and both cases answer after the same single lookup.
  */
 export async function requestPasswordReset(
   db: D1Database,
-  args: { email: string; secret: string; sendEmail: EmailSender; appUrl: string; resetPath?: string; ttlSeconds?: number; appName?: string; renderReset?: RenderReset },
+  args: { email: string; secret: string; sendEmail: EmailSender; appUrl: string; resetPath?: string; ttlSeconds?: number; appName?: string; renderReset?: RenderReset; waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<{ ok: true }> {
   const email = normEmail(args.email);
   const user = await getUserByEmail(db, email);
   if (user) {
-    const ttl = args.ttlSeconds ?? 60 * 60; // 1h
-    // Binding the security stamp makes the link single-use: once the password
-    // changes (by this link or any other way) the stamp changes and the link dies.
-    const token = await signToken(args.secret, `${user.id}:${await securityStamp(user)}`, "password_reset", ttl);
-    const path = args.resetPath ?? "/reset";
-    const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
-    const ttlHours = Math.max(1, Math.round(ttl / 3600));
-    const tpl = args.renderReset?.({ resetUrl, ttlHours }) ?? passwordResetEmail({ resetUrl, ttlHours, appName: args.appName });
-    try {
-      await args.sendEmail({ to: email, ...tpl });
-    } catch {
-      // swallow — never reveal send success/failure
+    const send = async () => {
+      const ttl = args.ttlSeconds ?? 60 * 60; // 1h
+      // Binding the security stamp makes the link single-use: once the password
+      // changes (by this link or any other way) the stamp changes and the link dies.
+      const token = await signToken(args.secret, `${user.id}:${await securityStamp(user)}`, "password_reset", ttl);
+      const path = args.resetPath ?? "/reset";
+      const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
+      const ttlHours = Math.max(1, Math.round(ttl / 3600));
+      const tpl = args.renderReset?.({ resetUrl, ttlHours }) ?? passwordResetEmail({ resetUrl, ttlHours, appName: args.appName });
+      try {
+        await args.sendEmail({ to: email, ...tpl });
+      } catch {
+        // swallow — never reveal send success/failure
+      }
+    };
+    if (typeof args.waitUntil === "function") {
+      // Deferred: nothing that happens in the background (a send failure, a
+      // misconfigured secret) may surface as an unhandled rejection.
+      args.waitUntil(send().catch(() => {}));
+    } else {
+      await send();
     }
   }
   return { ok: true };
