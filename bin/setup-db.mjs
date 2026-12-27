@@ -26,6 +26,11 @@ if (!name) {
   console.error("usage: npx aswincloud-auth-setup-db <db-name> [--local]");
   process.exit(1);
 }
+// A name starting with "-" would be read by wrangler as one of its own flags.
+if (name.startsWith("-")) {
+  console.error(`invalid database name "${name}": it must not start with "-"`);
+  process.exit(1);
+}
 
 function wrangler(cmdArgs) {
   return execFileSync("npx", ["wrangler", ...cmdArgs], { encoding: "utf8" });
@@ -46,19 +51,46 @@ try {
   }
 }
 
-// Surface the binding block. wrangler prints database_id on create; if it
-// already existed, the user can read it from `wrangler d1 list`.
-const idMatch = createOut.match(/database_id\s*=\s*"([0-9a-f-]+)"/i);
+// Surface the binding block. wrangler prints the new database's id on create,
+// as TOML (`database_id = "…"`) in older versions and as a JSON snippet
+// (`"database_id": "…"`) in newer ones. If the database already existed, ask
+// `wrangler d1 list` for it.
+function idFromCreateOutput(out) {
+  const m = out.match(/database_id"?\s*[=:]\s*"([0-9a-f-]{36})"/i);
+  return m ? m[1] : null;
+}
+
+function idFromList(dbName) {
+  try {
+    const out = wrangler(["d1", "list", "--json"]);
+    // Tolerate banner lines around the JSON array.
+    const list = JSON.parse(out.slice(out.indexOf("["), out.lastIndexOf("]") + 1));
+    const hit = Array.isArray(list) ? list.find((d) => d && d.name === dbName) : null;
+    const id = hit ? hit.uuid ?? hit.database_id ?? hit.id : null;
+    return typeof id === "string" ? id : null;
+  } catch {
+    return null; // not fatal: the placeholder below tells the user where to look
+  }
+}
+
+const databaseId = idFromCreateOutput(createOut) ?? idFromList(name);
 console.log("\n→ Add this to your wrangler.jsonc:");
 console.log(
   JSON.stringify(
-    { d1_databases: [{ binding: "DB", database_name: name, database_id: idMatch ? idMatch[1] : "<run: npx wrangler d1 list>" }] },
+    { d1_databases: [{ binding: "DB", database_name: name, database_id: databaseId ?? "<run: npx wrangler d1 list>" }] },
     null,
     2,
   ),
 );
 
 console.log(`\n→ Applying auth schema to "${name}"…`);
-wrangler(["d1", "execute", name, local ? "--local" : "--remote", `--file=${SCHEMA}`]);
+try {
+  wrangler(["d1", "execute", name, local ? "--local" : "--remote", `--file=${SCHEMA}`]);
+} catch (e) {
+  // Say what failed and how to retry, instead of a Node stack trace.
+  console.error((e.stdout || "") + (e.stderr || "") || e.message);
+  console.error(`\n✖ Could not apply the schema to "${name}". Fix the error above, then re-run this command (it is safe to repeat).`);
+  process.exit(1);
+}
 console.log("\n✅ Done. This site now has its own users/oauth_identities/otp_codes tables.");
 console.log("   Set per-site secrets next: SESSION_SECRET, and any OAuth client ids.");
