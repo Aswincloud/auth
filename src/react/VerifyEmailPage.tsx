@@ -4,6 +4,7 @@
 
 import { useState, type FormEvent } from "react";
 import { defaultAuthStyles, type AuthPageStyles } from "./styles.js";
+import { NETWORK_ERROR } from "./messages.js";
 
 export interface VerifyEmailPageProps {
   /** Endpoint the form POSTs { email, code } to. Default "/api/auth/verify". */
@@ -35,7 +36,9 @@ function readEmailFromUrl(): string {
 function defaultMapError(error: string | undefined): string {
   switch (error) {
     case "invalid_code": return "That code isn't right. Check and try again.";
-    case "too_many_attempts": return "Too many attempts. Request a new code.";
+    // A code requested right now would be refused too: the guess budget only
+    // starts again once the current code has expired.
+    case "too_many_attempts": return "Too many attempts. Wait a few minutes, then request a new code.";
     case "expired": return "That code has expired. Request a new one.";
     case "no_account": return "No account found for that email.";
     default: return "Couldn't verify. Try again.";
@@ -88,10 +91,9 @@ export function VerifyEmailPage({
       const msg = mapError(body?.error, res.status);
       setError(msg);
       onError?.(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      onError?.(msg);
+    } catch {
+      setError(NETWORK_ERROR);
+      onError?.(NETWORK_ERROR);
     } finally {
       setSubmitting(false);
     }
@@ -114,10 +116,10 @@ export function VerifyEmailPage({
       setResendMsg(
         res.ok
           ? { ok: true, text: "A new code is on its way." }
-          : { ok: false, text: "Couldn't resend just yet — wait a moment." },
+          : { ok: false, text: "Couldn't resend just yet. Wait a bit and try again." },
       );
     } catch {
-      setResendMsg({ ok: false, text: "Couldn't resend — try again." });
+      setResendMsg({ ok: false, text: NETWORK_ERROR });
     } finally {
       setResending(false);
     }
