@@ -43,7 +43,7 @@ export async function createUser(
       u.passwordHash,
       u.emailVerified ? 1 : 0,
       u.isAdmin ? 1 : 0,
-      u.name ? u.name.trim().slice(0, 80) || null : null,
+      typeof u.name === "string" ? u.name.trim().slice(0, 80) || null : null,
       nowSec(),
     )
     .run();
@@ -54,7 +54,8 @@ export async function markEmailVerified(db: D1Database, userId: string): Promise
 }
 
 export async function updateUserName(db: D1Database, userId: string, name: string | null): Promise<void> {
-  const cleaned = name ? name.trim().slice(0, 80) : "";
+  // A non-string name (a number or object from a JSON body) is stored as no name.
+  const cleaned = typeof name === "string" ? name.trim().slice(0, 80) : "";
   await db.prepare(`UPDATE users SET name = ? WHERE id = ?`).bind(cleaned || null, userId).run();
 }
 

@@ -383,6 +383,8 @@ test("flows answer missing or non-string request fields with their normal error 
   assert.equal(db._otps.get("in@x.com").attempts, attemptsBefore, "a request with no code doesn't spend a guess");
   assert.equal((await removeUser(db, { userId: "uin", currentPassword: "password1", confirmPhrase: 42 })).error, "confirm_required");
   assert.equal((await changePassword(db, { userId: "uin", currentPassword: 42, newPassword: "password2" })).error, "invalid_credentials");
+  assert.deepEqual(await changeUsername(db, { userId: "uin", name: 42 }), { ok: true });
+  assert.equal((await getUserById(db, "uin")).name, null, "a non-string name is stored as no name");
   assert.equal(c.sent.length, 1, "none of it sent mail");
   assert.equal((await getUserById(db, "uin")).email, "in@x.com");
 });
