@@ -61,7 +61,21 @@ function isValidEmail(email: string): boolean {
 }
 const MIN_PASSWORD = 8;
 const nowSec = () => Math.floor(Date.now() / 1000);
-const normEmail = (e: string) => e.trim().toLowerCase();
+// Flows are handed request fields as they arrive; a missing or non-string one
+// (an absent JSON key, a number) must come back as the flow's normal error
+// code, never as a TypeError. An unusable email normalizes to "", which no
+// account has and which isValidEmail rejects.
+const normEmail = (e: unknown) => (typeof e === "string" ? e.trim().toLowerCase() : "");
+const passwordOk = (p: unknown): p is string => typeof p === "string" && p.length >= MIN_PASSWORD;
+
+/**
+ * True while the current code is still live but its guesses are used up. A new
+ * code issued now would inherit the spent budget (see upsertOtp) and be refused
+ * on arrival, and would push the lockout further out, so callers hold off
+ * until the code expires and the budget starts again.
+ */
+const otpLockedOut = (otp: { attempts: number; expires_at: number } | null) =>
+  !!otp && otp.attempts >= OTP_MAX_ATTEMPTS && otp.expires_at > nowSec();
 
 // ---- signup + OTP verification --------------------------------------------
 
@@ -71,7 +85,7 @@ export async function signup(
 ): Promise<Result<"invalid_email" | "weak_password" | "send_failed", { status: "pending_verification" }>> {
   const email = normEmail(args.email);
   if (!isValidEmail(email)) return { ok: false, error: "invalid_email" };
-  if (args.password.length < MIN_PASSWORD) return { ok: false, error: "weak_password" };
+  if (!passwordOk(args.password)) return { ok: false, error: "weak_password" };
 
   const existing = await getUserByEmail(db, email);
   const hash = await hashPassword(args.password);
@@ -86,6 +100,8 @@ export async function signup(
     const current = await getOtp(db, email);
     const cooldown = OTP_RESEND_COOLDOWN_SECONDS;
     if (current && nowSec() - current.created_at < cooldown) return { ok: true, status: "pending_verification" };
+    // Guesses used up: a fresh code would be refused anyway (see otpLockedOut).
+    if (otpLockedOut(current)) return { ok: true, status: "pending_verification" };
     if (existing.email_verified !== 1) pending = hash;
   } else {
     const id = (args.newUserId ?? newUlid)();
@@ -130,12 +146,14 @@ export async function verifyOtp(
 ): Promise<Result<"too_many_attempts" | "invalid_code" | "weak_password", { userId: string; email: string }>> {
   // Checked before anything else so it reveals nothing about the account and
   // doesn't spend a guess.
-  if (args.password !== undefined && (typeof args.password !== "string" || args.password.length < MIN_PASSWORD)) {
+  if (args.password !== undefined && !passwordOk(args.password)) {
     return { ok: false, error: "weak_password" };
   }
   // One error for "no such account", "no code", "expired" and "wrong code", so
   // the response doesn't reveal whether an account exists.
   const email = normEmail(args.email);
+  // No code at all can't be right; don't spend one of the account's guesses on it.
+  if (typeof args.code !== "string" && typeof args.code !== "number") return { ok: false, error: "invalid_code" };
   const user = await getUserByEmail(db, email);
   if (!user) return { ok: false, error: "invalid_code" };
   const otp = await getOtp(db, email);
@@ -175,6 +193,10 @@ export async function resendOtp(
   const existing = await getOtp(db, email);
   const cooldown = args.cooldownSeconds ?? OTP_RESEND_COOLDOWN_SECONDS;
   if (existing && nowSec() - existing.created_at < cooldown) return { ok: false, error: "cooldown" };
+  // Guesses used up on the live code: sending another now would deliver a code
+  // that is refused on arrival and extend the lockout with every resend. Report
+  // it as a cooldown; once the current code expires a resend starts a new budget.
+  if (otpLockedOut(existing)) return { ok: false, error: "cooldown" };
 
   const code = generateOtp();
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
@@ -229,7 +251,7 @@ export async function resetPassword(
   db: D1Database,
   args: { token: string; newPassword: string; secret: string },
 ): Promise<Result<"invalid_token" | "weak_password", { userId: string }>> {
-  if (args.newPassword.length < MIN_PASSWORD) return { ok: false, error: "weak_password" };
+  if (!passwordOk(args.newPassword)) return { ok: false, error: "weak_password" };
   const subject = await verifyToken(args.secret, args.token, "password_reset");
   if (!subject) return { ok: false, error: "invalid_token" };
   const idx = subject.lastIndexOf(":");
@@ -253,7 +275,7 @@ export async function changePassword(
   db: D1Database,
   args: { userId: string; currentPassword?: string; newPassword: string },
 ): Promise<Result<"not_found" | "current_password_required" | "invalid_credentials" | "weak_password">> {
-  if (args.newPassword.length < MIN_PASSWORD) return { ok: false, error: "weak_password" };
+  if (!passwordOk(args.newPassword)) return { ok: false, error: "weak_password" };
   const user = await getUserById(db, args.userId);
   if (!user) return { ok: false, error: "not_found" };
 
@@ -374,7 +396,7 @@ export async function removeUser(
   // Require an explicit confirm phrase as a deliberate guard. An account with
   // no password (OAuth-only) has nothing else to prove intent, so for those
   // the phrase is mandatory, not merely checked when supplied.
-  const phraseOk = args.confirmPhrase?.trim().toLowerCase() === "delete my account";
+  const phraseOk = typeof args.confirmPhrase === "string" && args.confirmPhrase.trim().toLowerCase() === "delete my account";
   if (args.confirmPhrase !== undefined && !phraseOk) return { ok: false, error: "confirm_required" };
   if (!hasRealPassword(user) && !phraseOk) return { ok: false, error: "confirm_required" };
 

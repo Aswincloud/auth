@@ -322,12 +322,69 @@ test("re-issuing a code does NOT reset the guess budget", async () => {
   const db = makeFakeDb();
   const c = collector();
   await signup(db, { email: "b@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ub" });
-  for (let i = 0; i < 5; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
+  for (let i = 0; i < 3; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
   // Attacker asks for a fresh code (bypassing the cooldown) hoping for 5 more guesses.
   db._otps.get("b@x.com").created_at -= 3600;
-  await resendOtp(db, { email: "b@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.equal((await resendOtp(db, { email: "b@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+  assert.equal(db._otps.get("b@x.com").attempts, 3, "the new code inherits the spent guesses");
+  for (let i = 0; i < 2; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
   const r = await verifyOtp(db, { email: "b@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
   assert.equal(r.error, "too_many_attempts", "even the right code is refused once the budget is spent");
+});
+
+test("once the guesses are spent, no further code is sent until the live one expires", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "lock@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ul" });
+  for (let i = 0; i < 5; i++) await verifyOtp(db, { email: "lock@x.com", code: "000000", secret: SECRET });
+  const row = db._otps.get("lock@x.com");
+  row.created_at -= 3600; // well past the resend cooldown
+  const expiresAt = row.expires_at;
+
+  // A code sent now would be refused on arrival and would push the lockout out
+  // again, so neither resend nor a repeat signup sends one or touches the row.
+  const r = await resendOtp(db, { email: "lock@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.deepEqual(r, { ok: false, error: "cooldown" });
+  const s = await signup(db, { email: "lock@x.com", password: "another-pw", secret: SECRET, sendEmail: c.sendEmail });
+  assert.deepEqual(s, { ok: true, status: "pending_verification" }, "signup answers as it always does");
+  assert.equal(c.sent.length, 1, "no email for a code that could not be used");
+  assert.equal(db._otps.get("lock@x.com").expires_at, expiresAt, "the lockout is not extended");
+
+  // When the live code expires, a resend starts a fresh budget and the new code works.
+  row.expires_at = Math.floor(Date.now() / 1000) - 1;
+  assert.equal((await resendOtp(db, { email: "lock@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+  const v = await verifyOtp(db, { email: "lock@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
+  assert.equal(v.ok, true);
+});
+
+test("flows answer missing or non-string request fields with their normal error codes", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://app.test" };
+  await signup(db, { ...base, email: "in@x.com", password: "password1", newUserId: () => "uin" });
+  const attemptsBefore = db._otps.get("in@x.com").attempts;
+
+  for (const bad of [undefined, null, 42, {}, ["a@b.co"]]) {
+    const label = `for ${JSON.stringify(bad)}`;
+    assert.equal((await signup(db, { ...base, email: bad, password: "password1" })).error, "invalid_email", label);
+    assert.equal((await signup(db, { ...base, email: "new@x.com", password: bad })).error, "weak_password", label);
+    assert.equal((await verifyOtp(db, { ...base, email: bad, code: "123456" })).error, "invalid_code", label);
+    assert.equal((await resendOtp(db, { ...base, email: bad })).error, "no_account", label);
+    assert.deepEqual(await requestPasswordReset(db, { ...base, email: bad }), { ok: true }, label);
+    assert.equal((await resetPassword(db, { ...base, token: "t", newPassword: bad })).error, "weak_password", label);
+    assert.equal((await resetPassword(db, { ...base, token: bad, newPassword: "password2" })).error, "invalid_token", label);
+    assert.equal((await changePassword(db, { userId: "uin", currentPassword: "password1", newPassword: bad })).error, "weak_password", label);
+    assert.equal((await requestEmailChange(db, { ...base, userId: "uin", newEmail: bad })).error, "invalid_email", label);
+    assert.equal((await confirmEmailChange(db, { ...base, token: bad })).error, "invalid_token", label);
+  }
+  for (const bad of [undefined, null, {}]) {
+    assert.equal((await verifyOtp(db, { ...base, email: "in@x.com", code: bad })).error, "invalid_code");
+  }
+  assert.equal(db._otps.get("in@x.com").attempts, attemptsBefore, "a request with no code doesn't spend a guess");
+  assert.equal((await removeUser(db, { userId: "uin", currentPassword: "password1", confirmPhrase: 42 })).error, "confirm_required");
+  assert.equal((await changePassword(db, { userId: "uin", currentPassword: 42, newPassword: "password2" })).error, "invalid_credentials");
+  assert.equal(c.sent.length, 1, "none of it sent mail");
+  assert.equal((await getUserById(db, "uin")).email, "in@x.com");
 });
 
 test("parallel guesses can't exceed the attempt cap", async () => {
@@ -607,4 +664,10 @@ test("email validation: same accept/reject shape, linear on hostile input", asyn
   const t0 = performance.now();
   assert.equal((await tryEmail("!@!." + "!.".repeat(200_000))).error, "invalid_email");
   assert.ok(performance.now() - t0 < 500, "validation is not super-linear");
+});
+
+test("ForgotPasswordPage shows no error region before anything has been submitted", () => {
+  const html = renderToStaticMarkup(h(ForgotPasswordPage, { loginHref: "/login" }));
+  assert.ok(html.includes("Send reset link"));
+  assert.ok(!html.includes('role="alert"'));
 });
