@@ -263,7 +263,7 @@ test("auth pages render and contain no next/* import in output", async () => {
 
   const { readFileSync } = await import("node:fs");
   for (const f of ["ForgotPasswordPage", "ResetPasswordPage", "VerifyEmailPage"]) {
-    assert.ok(!/from\s+["']next/.test(readFileSync(`./dist/react/${f}.js`, "utf8")), `${f} leaked next/*`);
+    assert.ok(!/from\s+["']next/.test(readFileSync(new URL(`../dist/react/${f}.js`, import.meta.url), "utf8")), `${f} leaked next/*`);
   }
 });
 
