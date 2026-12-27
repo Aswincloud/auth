@@ -2,7 +2,7 @@
 // to their email; POSTs { email, code } to your endpoint (→ verifyOtp flow), and
 // can resend via a second endpoint (→ resendOtp). Email prefills from ?email.
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { defaultAuthStyles, type AuthPageStyles } from "./styles.js";
 import { NETWORK_ERROR } from "./messages.js";
 
@@ -57,7 +57,16 @@ export function VerifyEmailPage({
   mapError = defaultMapError,
   styles,
 }: VerifyEmailPageProps) {
-  const [email, setEmail] = useState(emailProp ?? readEmailFromUrl());
+  // The URL is only known in the browser. Starting from the prop (or empty)
+  // and filling in ?email after mount keeps the first client render identical
+  // to a server render, so a server-rendered page hydrates without a mismatch
+  // (reading the URL in the initializer left the field out of sync with it).
+  const [email, setEmail] = useState(emailProp ?? "");
+  useEffect(() => {
+    if (emailProp !== undefined) return;
+    const fromUrl = readEmailFromUrl();
+    if (fromUrl) setEmail((current) => current || fromUrl);
+  }, [emailProp]);
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
