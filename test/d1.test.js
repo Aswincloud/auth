@@ -673,3 +673,36 @@ test("ForgotPasswordPage shows no error region before anything has been submitte
   assert.ok(html.includes("Send reset link"));
   assert.ok(!html.includes('role="alert"'));
 });
+
+test("email change works for user ids and addresses that contain a colon", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" };
+  const tokenOf = (mail) => new URL(mail.text.match(/https?:\S+/)[0]).searchParams.get("token");
+  await createUser(db, { id: "org:42:user:7", email: "colon@x.com", passwordHash: await hashPassword("password1") });
+  await createUser(db, { id: "plain", email: "plain@x.com", passwordHash: await hashPassword("password1") });
+
+  assert.equal((await requestEmailChange(db, { ...base, userId: "org:42:user:7", newEmail: "moved@x.com" })).ok, true);
+  const r = await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)), sendEmail: undefined });
+  assert.deepEqual(r, { ok: true, userId: "org:42:user:7", email: "moved@x.com" });
+
+  // A colon in the address's local part is kept whole, not cut at the colon.
+  assert.equal((await requestEmailChange(db, { ...base, userId: "plain", newEmail: "a:b@x.com" })).ok, true);
+  const r2 = await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)), sendEmail: undefined });
+  assert.deepEqual(r2, { ok: true, userId: "plain", email: "a:b@x.com" });
+
+  // Still dies with the password, and a subject without a stamp is refused.
+  await requestEmailChange(db, { ...base, userId: "org:42:user:7", newEmail: "again@x.com" });
+  await changePassword(db, { userId: "org:42:user:7", currentPassword: "password1", newPassword: "password2" });
+  assert.equal((await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)) })).error, "invalid_token");
+  const { signToken } = await import("../dist/index.js");
+  for (const subject of ["plain", "plain:", "plain:short:x@y.co", `plain:${"0".repeat(16)}:x@y.co`, `plain:${await securityStamp(await getUserById(db, "plain"))}:`]) {
+    const t = await signToken(SECRET, subject, "email_change", 60);
+    assert.equal((await confirmEmailChange(db, { ...base, token: t })).error, "invalid_token", subject);
+  }
+});
+
+test("VerifyEmailPage: the email prop prefills the server render", () => {
+  const html = renderToStaticMarkup(h(VerifyEmailPage, { email: "pre@x.com" }));
+  assert.ok(html.includes('value="pre@x.com"'));
+});

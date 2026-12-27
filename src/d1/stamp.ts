@@ -11,9 +11,12 @@ import { sha256Hex } from "../random.js";
 import { verifyPassword } from "../passwords.js";
 import type { UserRow } from "./types.js";
 
+/** Length of a security stamp, in hex characters. */
+export const STAMP_LENGTH = 16;
+
 /** 16 hex chars of sha256(password_hash). Not secret; just changes with the password. */
 export async function securityStamp(user: Pick<UserRow, "password_hash">): Promise<string> {
-  return (await sha256Hex(`stamp|${user.password_hash}`)).slice(0, 16);
+  return (await sha256Hex(`stamp|${user.password_hash}`)).slice(0, STAMP_LENGTH);
 }
 
 // A real pbkdf2 hash of a random value nobody knows. Verifying against it costs

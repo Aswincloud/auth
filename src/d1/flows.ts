@@ -23,7 +23,7 @@ import {
   claimOtpAttempt,
   deleteOtp,
 } from "./users.js";
-import { securityStamp } from "./stamp.js";
+import { securityStamp, STAMP_LENGTH } from "./stamp.js";
 import { generateOtp, hashOtp, otpHashEquals, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS } from "./otp.js";
 import { OAUTH_ONLY_HASH, hasRealPassword, type D1Database, type EmailSender } from "./types.js";
 import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, emailChangedNoticeEmail, type EmailTemplate } from "./email.js";
@@ -363,11 +363,27 @@ export async function confirmEmailChange(
 ): Promise<Result<"invalid_token" | "email_taken", { userId: string; email: string }>> {
   const subject = await verifyToken(args.secret, args.token, "email_change");
   if (!subject) return { ok: false, error: "invalid_token" };
-  const [userId, stamp, ...rest] = subject.split(":");
-  const newEmail = rest.join(":");
-  if (!userId || !stamp || !newEmail) return { ok: false, error: "invalid_token" };
-  const user = await getUserById(db, userId);
-  if (!user || (await securityStamp(user)) !== stamp) return { ok: false, error: "invalid_token" };
+  // The subject is "<userId>:<stamp>:<newEmail>". Ids from a site's own
+  // newUserId may contain ":" (and so may an email's local part), so don't
+  // split on the first colon: the stamp is always STAMP_LENGTH characters
+  // between two colons, and the signed subject only verifies for the split
+  // whose user exists and whose current stamp matches.
+  let user: Awaited<ReturnType<typeof getUserById>> = null;
+  let newEmail = "";
+  let lookups = 0;
+  for (let i = subject.indexOf(":"); i > 0 && lookups < 8; i = subject.indexOf(":", i + 1)) {
+    const end = i + 1 + STAMP_LENGTH;
+    if (subject.charAt(end) !== ":" || end + 1 >= subject.length) continue;
+    lookups++;
+    const candidate = await getUserById(db, subject.slice(0, i));
+    if (candidate && (await securityStamp(candidate)) === subject.slice(i + 1, end)) {
+      user = candidate;
+      newEmail = subject.slice(end + 1);
+      break;
+    }
+  }
+  if (!user) return { ok: false, error: "invalid_token" };
+  const userId = user.id;
   const oldEmail = user.email;
   const res = await updateUserEmail(db, userId, newEmail);
   if (!res.ok) return { ok: false, error: "email_taken" };
