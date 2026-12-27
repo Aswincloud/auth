@@ -21,9 +21,18 @@ export interface SessionConfig {
 const SESSION_PURPOSE = "session";
 const DEFAULT_TTL = 30 * 24 * 60 * 60;
 
+/** The configured lifetime, or the default. A bad value is a config error, not "forever". */
+function sessionTtl(cfg: SessionConfig): number {
+  const ttl = cfg.ttlSeconds ?? DEFAULT_TTL;
+  if (typeof ttl !== "number" || !Number.isFinite(ttl) || ttl <= 0) {
+    throw new RangeError("@aswincloud/auth: session ttlSeconds must be a positive number of seconds");
+  }
+  return Math.floor(ttl) || 1;
+}
+
 /** Create the Set-Cookie header value for a logged-in subject (email or userId). */
 export async function createSessionCookie(cfg: SessionConfig, subject: string): Promise<string> {
-  const ttl = cfg.ttlSeconds ?? DEFAULT_TTL;
+  const ttl = sessionTtl(cfg);
   const token = await signToken(cfg.secret, subject, SESSION_PURPOSE, ttl);
   return serializeCookie(cfg.cookieName, token, { maxAgeSeconds: ttl });
 }
