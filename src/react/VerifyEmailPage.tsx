@@ -2,8 +2,9 @@
 // to their email; POSTs { email, code } to your endpoint (→ verifyOtp flow), and
 // can resend via a second endpoint (→ resendOtp). Email prefills from ?email.
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { defaultAuthStyles, type AuthPageStyles } from "./styles.js";
+import { NETWORK_ERROR } from "./messages.js";
 
 export interface VerifyEmailPageProps {
   /** Endpoint the form POSTs { email, code } to. Default "/api/auth/verify". */
@@ -35,7 +36,9 @@ function readEmailFromUrl(): string {
 function defaultMapError(error: string | undefined): string {
   switch (error) {
     case "invalid_code": return "That code isn't right. Check and try again.";
-    case "too_many_attempts": return "Too many attempts. Request a new code.";
+    // A code requested right now would be refused too: the guess budget only
+    // starts again once the current code has expired.
+    case "too_many_attempts": return "Too many attempts. Wait a few minutes, then request a new code.";
     case "expired": return "That code has expired. Request a new one.";
     case "no_account": return "No account found for that email.";
     default: return "Couldn't verify. Try again.";
@@ -54,7 +57,16 @@ export function VerifyEmailPage({
   mapError = defaultMapError,
   styles,
 }: VerifyEmailPageProps) {
-  const [email, setEmail] = useState(emailProp ?? readEmailFromUrl());
+  // The URL is only known in the browser. Starting from the prop (or empty)
+  // and filling in ?email after mount keeps the first client render identical
+  // to a server render, so a server-rendered page hydrates without a mismatch
+  // (reading the URL in the initializer left the field out of sync with it).
+  const [email, setEmail] = useState(emailProp ?? "");
+  useEffect(() => {
+    if (emailProp !== undefined) return;
+    const fromUrl = readEmailFromUrl();
+    if (fromUrl) setEmail((current) => current || fromUrl);
+  }, [emailProp]);
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,10 +100,9 @@ export function VerifyEmailPage({
       const msg = mapError(body?.error, res.status);
       setError(msg);
       onError?.(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      onError?.(msg);
+    } catch {
+      setError(NETWORK_ERROR);
+      onError?.(NETWORK_ERROR);
     } finally {
       setSubmitting(false);
     }
@@ -114,10 +125,10 @@ export function VerifyEmailPage({
       setResendMsg(
         res.ok
           ? { ok: true, text: "A new code is on its way." }
-          : { ok: false, text: "Couldn't resend just yet — wait a moment." },
+          : { ok: false, text: "Couldn't resend just yet. Wait a bit and try again." },
       );
     } catch {
-      setResendMsg({ ok: false, text: "Couldn't resend — try again." });
+      setResendMsg({ ok: false, text: NETWORK_ERROR });
     } finally {
       setResending(false);
     }

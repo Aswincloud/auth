@@ -2,7 +2,7 @@
  * @aswincloud/auth — core entry point.
  *
  * Pure Web Crypto. Zero runtime dependencies. Runs on any Cloudflare Worker
- * (and Node >=18). Each consuming site supplies its own secrets and binds its
+ * (and Node >=20, which has the global Web Crypto API). Each consuming site supplies its own secrets and binds its
  * own D1 database; this package never links sites together.
  *
  * The React login UI is a separate entry point: `@aswincloud/auth/react`.

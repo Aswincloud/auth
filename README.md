@@ -79,6 +79,15 @@ const who = await readSession(session, req);
 if (!who) return Response.redirect(new URL("/api/auth/login", req.url), 302);
 ```
 
+`ttlSeconds` (default 30 days) must be a positive number. A value that isn't —
+`NaN`, or a string read straight from an env var — throws instead of issuing a
+session that never expires, so convert first: `ttlSeconds: Number(env.SESSION_TTL) || undefined`.
+`signToken` likewise rejects a lifetime that isn't a finite number.
+
+`serializeCookie(name, value)` percent-encodes characters that are not legal in
+a cookie value (space, `;`, `,`, `"`, `\`, controls, non-ASCII) and `readCookie`
+decodes them, so a value can't add attributes to the cookie.
+
 ## Multi-user site (shiptrack style)
 
 ```ts
@@ -243,6 +252,7 @@ const sendEmail: EmailSender = async ({ to, subject, html, text }) => {
 // POST /api/auth/forgot
 await requestPasswordReset(env.DB, {
   email, secret: env.TOKEN_SECRET, sendEmail, appUrl: origin,
+  waitUntil: ctx.waitUntil.bind(ctx), // send after responding, so timing doesn't reveal the account
 }); // always { ok: true } — no account enumeration
 
 // POST /api/auth/reset
@@ -274,8 +284,12 @@ address is told about the change (`emailChangedNoticeEmail`). Both are optional.
 password a re-signup left pending**: anyone can call `signup` for an unverified
 address, so that password may not be the inbox owner's. To let the person who
 enters the code choose the password, pass `password` to `verifyOtp` (and to
-`VerifyEmailPage`). `handleOAuthCallback` and these flows return error
-codes rather than throwing on bad input; a `provider_error:<code>` is reduced to
+`VerifyEmailPage`). Once all five guesses on a live code are spent, `resendOtp`
+answers `cooldown` (and a repeat `signup` sends nothing) until that code
+expires: a code sent sooner would inherit the spent budget and be refused.
+`handleOAuthCallback` and these flows return error
+codes rather than throwing on bad input — a missing or non-string field (an
+absent JSON key) gets the flow's normal error code; a `provider_error:<code>` is reduced to
 `[A-Za-z0-9_.-]` and at most 64 characters, but still `encodeURIComponent` it
 before putting it in a redirect URL.
 

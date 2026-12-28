@@ -40,6 +40,8 @@ export async function hashPassword(plain: string): Promise<string> {
 }
 
 export async function verifyPassword(plain: string, stored: string): Promise<boolean> {
+  // A missing user row or request field is a failed check, not a crash.
+  if (typeof plain !== "string" || typeof stored !== "string") return false;
   const parts = stored.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
   const iterations = Number(parts[1]);

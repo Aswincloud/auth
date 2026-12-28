@@ -12,6 +12,7 @@
  */
 
 import { useState, type FormEvent, type CSSProperties, type ReactNode } from "react";
+import { NETWORK_ERROR } from "./messages.js";
 
 export interface LoginResult {
   /** Raw fetch Response, in case the caller wants status/headers. */
@@ -54,10 +55,25 @@ export interface LoginPageProps {
   styles?: LoginPageStyles;
 }
 
+/** A machine code like "rate_limited" or "email-not-verified": one lowercase word, no spaces. */
+function isErrorCode(s: string): boolean {
+  if (s.length > 64) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 45 || c === 46 || c === 58;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 function defaultMapError(body: unknown, status: number): string {
-  const err = (body as { error?: string } | null)?.error;
+  const err = (body as { error?: unknown } | null)?.error;
   if (err === "invalid_credentials") return "Wrong email or password.";
-  if (err) return err;
+  if (status === 429) return "Too many attempts. Wait a moment and try again.";
+  // Show a message the server wrote for people ("Account locked — contact
+  // support"), but not a bare machine code ("email_not_verified") and never a
+  // non-string, which React can't render and would take the page down.
+  if (typeof err === "string" && err.trim() && !isErrorCode(err)) return err;
   return status >= 500 ? "Something went wrong. Try again." : "Login failed.";
 }
 
@@ -96,10 +112,9 @@ export function LoginPage({
       const msg = mapError(body, response.status);
       setError(msg);
       onError?.(msg, { response, body });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      onError?.(msg);
+    } catch {
+      setError(NETWORK_ERROR);
+      onError?.(NETWORK_ERROR);
     } finally {
       setSubmitting(false);
     }

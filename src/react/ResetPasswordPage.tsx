@@ -4,6 +4,7 @@
 
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { defaultAuthStyles, type AuthPageStyles } from "./styles.js";
+import { NETWORK_ERROR } from "./messages.js";
 
 export interface ResetPasswordPageProps {
   /** Endpoint the form POSTs { token, password } to. Default "/api/auth/reset". */
@@ -102,10 +103,9 @@ export function ResetPasswordPage({
       const msg = mapError(body?.error, res.status);
       setError(msg);
       onError?.(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-      onError?.(msg);
+    } catch {
+      setError(NETWORK_ERROR);
+      onError?.(NETWORK_ERROR);
     } finally {
       setSubmitting(false);
     }

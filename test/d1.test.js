@@ -263,7 +263,7 @@ test("auth pages render and contain no next/* import in output", async () => {
 
   const { readFileSync } = await import("node:fs");
   for (const f of ["ForgotPasswordPage", "ResetPasswordPage", "VerifyEmailPage"]) {
-    assert.ok(!/from\s+["']next/.test(readFileSync(`./dist/react/${f}.js`, "utf8")), `${f} leaked next/*`);
+    assert.ok(!/from\s+["']next/.test(readFileSync(new URL(`../dist/react/${f}.js`, import.meta.url), "utf8")), `${f} leaked next/*`);
   }
 });
 
@@ -322,12 +322,71 @@ test("re-issuing a code does NOT reset the guess budget", async () => {
   const db = makeFakeDb();
   const c = collector();
   await signup(db, { email: "b@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ub" });
-  for (let i = 0; i < 5; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
+  for (let i = 0; i < 3; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
   // Attacker asks for a fresh code (bypassing the cooldown) hoping for 5 more guesses.
   db._otps.get("b@x.com").created_at -= 3600;
-  await resendOtp(db, { email: "b@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.equal((await resendOtp(db, { email: "b@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+  assert.equal(db._otps.get("b@x.com").attempts, 3, "the new code inherits the spent guesses");
+  for (let i = 0; i < 2; i++) await verifyOtp(db, { email: "b@x.com", code: "000000", secret: SECRET });
   const r = await verifyOtp(db, { email: "b@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
   assert.equal(r.error, "too_many_attempts", "even the right code is refused once the budget is spent");
+});
+
+test("once the guesses are spent, no further code is sent until the live one expires", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  await signup(db, { email: "lock@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, newUserId: () => "ul" });
+  for (let i = 0; i < 5; i++) await verifyOtp(db, { email: "lock@x.com", code: "000000", secret: SECRET });
+  const row = db._otps.get("lock@x.com");
+  row.created_at -= 3600; // well past the resend cooldown
+  const expiresAt = row.expires_at;
+
+  // A code sent now would be refused on arrival and would push the lockout out
+  // again, so neither resend nor a repeat signup sends one or touches the row.
+  const r = await resendOtp(db, { email: "lock@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 });
+  assert.deepEqual(r, { ok: false, error: "cooldown" });
+  const s = await signup(db, { email: "lock@x.com", password: "another-pw", secret: SECRET, sendEmail: c.sendEmail });
+  assert.deepEqual(s, { ok: true, status: "pending_verification" }, "signup answers as it always does");
+  assert.equal(c.sent.length, 1, "no email for a code that could not be used");
+  assert.equal(db._otps.get("lock@x.com").expires_at, expiresAt, "the lockout is not extended");
+
+  // When the live code expires, a resend starts a fresh budget and the new code works.
+  row.expires_at = Math.floor(Date.now() / 1000) - 1;
+  assert.equal((await resendOtp(db, { email: "lock@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+  const v = await verifyOtp(db, { email: "lock@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET });
+  assert.equal(v.ok, true);
+});
+
+test("flows answer missing or non-string request fields with their normal error codes", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://app.test" };
+  await signup(db, { ...base, email: "in@x.com", password: "password1", newUserId: () => "uin" });
+  const attemptsBefore = db._otps.get("in@x.com").attempts;
+
+  for (const bad of [undefined, null, 42, {}, ["a@b.co"]]) {
+    const label = `for ${JSON.stringify(bad)}`;
+    assert.equal((await signup(db, { ...base, email: bad, password: "password1" })).error, "invalid_email", label);
+    assert.equal((await signup(db, { ...base, email: "new@x.com", password: bad })).error, "weak_password", label);
+    assert.equal((await verifyOtp(db, { ...base, email: bad, code: "123456" })).error, "invalid_code", label);
+    assert.equal((await resendOtp(db, { ...base, email: bad })).error, "no_account", label);
+    assert.deepEqual(await requestPasswordReset(db, { ...base, email: bad }), { ok: true }, label);
+    assert.equal((await resetPassword(db, { ...base, token: "t", newPassword: bad })).error, "weak_password", label);
+    assert.equal((await resetPassword(db, { ...base, token: bad, newPassword: "password2" })).error, "invalid_token", label);
+    assert.equal((await changePassword(db, { userId: "uin", currentPassword: "password1", newPassword: bad })).error, "weak_password", label);
+    assert.equal((await requestEmailChange(db, { ...base, userId: "uin", newEmail: bad })).error, "invalid_email", label);
+    assert.equal((await confirmEmailChange(db, { ...base, token: bad })).error, "invalid_token", label);
+  }
+  for (const bad of [undefined, null, {}]) {
+    assert.equal((await verifyOtp(db, { ...base, email: "in@x.com", code: bad })).error, "invalid_code");
+  }
+  assert.equal(db._otps.get("in@x.com").attempts, attemptsBefore, "a request with no code doesn't spend a guess");
+  assert.equal((await removeUser(db, { userId: "uin", currentPassword: "password1", confirmPhrase: 42 })).error, "confirm_required");
+  assert.equal((await changePassword(db, { userId: "uin", currentPassword: 42, newPassword: "password2" })).error, "invalid_credentials");
+  assert.deepEqual(await changeUsername(db, { userId: "uin", name: 42 }), { ok: true });
+  assert.equal((await getUserById(db, "uin")).name, null, "a non-string name is stored as no name");
+  assert.equal(c.sent.length, 1, "none of it sent mail");
+  assert.equal((await getUserById(db, "uin")).email, "in@x.com");
 });
 
 test("parallel guesses can't exceed the attempt cap", async () => {
@@ -607,4 +666,73 @@ test("email validation: same accept/reject shape, linear on hostile input", asyn
   const t0 = performance.now();
   assert.equal((await tryEmail("!@!." + "!.".repeat(200_000))).error, "invalid_email");
   assert.ok(performance.now() - t0 < 500, "validation is not super-linear");
+});
+
+test("ForgotPasswordPage shows no error region before anything has been submitted", () => {
+  const html = renderToStaticMarkup(h(ForgotPasswordPage, { loginHref: "/login" }));
+  assert.ok(html.includes("Send reset link"));
+  assert.ok(!html.includes('role="alert"'));
+});
+
+test("email change works for user ids and addresses that contain a colon", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" };
+  const tokenOf = (mail) => new URL(mail.text.match(/https?:\S+/)[0]).searchParams.get("token");
+  await createUser(db, { id: "org:42:user:7", email: "colon@x.com", passwordHash: await hashPassword("password1") });
+  await createUser(db, { id: "plain", email: "plain@x.com", passwordHash: await hashPassword("password1") });
+
+  assert.equal((await requestEmailChange(db, { ...base, userId: "org:42:user:7", newEmail: "moved@x.com" })).ok, true);
+  const r = await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)), sendEmail: undefined });
+  assert.deepEqual(r, { ok: true, userId: "org:42:user:7", email: "moved@x.com" });
+
+  // A colon in the address's local part is kept whole, not cut at the colon.
+  assert.equal((await requestEmailChange(db, { ...base, userId: "plain", newEmail: "a:b@x.com" })).ok, true);
+  const r2 = await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)), sendEmail: undefined });
+  assert.deepEqual(r2, { ok: true, userId: "plain", email: "a:b@x.com" });
+
+  // Still dies with the password, and a subject without a stamp is refused.
+  await requestEmailChange(db, { ...base, userId: "org:42:user:7", newEmail: "again@x.com" });
+  await changePassword(db, { userId: "org:42:user:7", currentPassword: "password1", newPassword: "password2" });
+  assert.equal((await confirmEmailChange(db, { ...base, token: tokenOf(c.sent.at(-1)) })).error, "invalid_token");
+  const { signToken } = await import("../dist/index.js");
+  for (const subject of ["plain", "plain:", "plain:short:x@y.co", `plain:${"0".repeat(16)}:x@y.co`, `plain:${await securityStamp(await getUserById(db, "plain"))}:`]) {
+    const t = await signToken(SECRET, subject, "email_change", 60);
+    assert.equal((await confirmEmailChange(db, { ...base, token: t })).error, "invalid_token", subject);
+  }
+});
+
+test("VerifyEmailPage: the email prop prefills the server render", () => {
+  const html = renderToStaticMarkup(h(VerifyEmailPage, { email: "pre@x.com" }));
+  assert.ok(html.includes('value="pre@x.com"'));
+});
+
+test("requestPasswordReset with waitUntil answers before the email is sent, for any address", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "uw", email: "wait@x.com", passwordHash: await hashPassword("password1") });
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sendEmail = async (m) => { await gate; sent.push(m); }; // a slow mail provider
+  const deferred = [];
+  const base = { secret: SECRET, sendEmail, appUrl: "https://s.com", waitUntil: (p) => deferred.push(p) };
+
+  // Returns while the provider is still "sending": the answer no longer waits on it.
+  assert.deepEqual(await requestPasswordReset(db, { ...base, email: "wait@x.com" }), { ok: true });
+  assert.equal(sent.length, 0);
+  assert.equal(deferred.length, 1, "the send was handed to waitUntil");
+  assert.deepEqual(await requestPasswordReset(db, { ...base, email: "nobody@x.com" }), { ok: true });
+  assert.equal(deferred.length, 1, "nothing to send for an unknown address");
+
+  release();
+  await Promise.all(deferred);
+  assert.equal(sent.length, 1);
+  const r = await resetPassword(db, { token: tokenFrom(sent[0]), newPassword: "password2", secret: SECRET });
+  assert.equal(r.ok, true, "the deferred link works");
+
+  // A failure in the background stays there.
+  const failing = [];
+  await requestPasswordReset(db, { ...base, email: "wait@x.com", sendEmail: async () => { throw new Error("smtp down"); }, waitUntil: (p) => failing.push(p) });
+  await requestPasswordReset(db, { ...base, email: "wait@x.com", secret: "", waitUntil: (p) => failing.push(p) });
+  assert.deepEqual(await Promise.all(failing), [undefined, undefined]);
 });

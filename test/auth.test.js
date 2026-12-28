@@ -550,3 +550,72 @@ test("verifyPassword: an undecodable stored hash is a failed check, not a throw"
   assert.equal(await verifyPassword("x", "pbkdf2$100000$!!not base64!!$%%%"), false);
   assert.equal(await verifyPassword("x", "pbkdf2$100000$$"), false);
 });
+
+// ---------------------------------------------------------------- token lifetime
+test("signToken refuses a lifetime that isn't a finite number (it would never expire)", async () => {
+  // NaN/Infinity serialize to "no expiry"; a string concatenates into a
+  // timestamp centuries away. Each used to produce a token valid forever.
+  for (const bad of [NaN, Infinity, -Infinity, "3600", "abc", {}, true]) {
+    await assert.rejects(() => signToken("secret", "u", "session", bad), RangeError, `for ${String(bad)}`);
+  }
+  // Unchanged: omitted / 0 means no expiry, a positive number expires, a negative one is already expired.
+  for (const forever of [undefined, 0]) {
+    const t = await signToken("secret", "u", "session", forever);
+    assert.equal(await verifyToken("secret", t, "session"), "u");
+    assert.ok(!("e" in JSON.parse(Buffer.from(t.split(".")[0], "base64url").toString())));
+  }
+  const t = await signToken("secret", "u", "session", 60);
+  const { e } = JSON.parse(Buffer.from(t.split(".")[0], "base64url").toString());
+  assert.ok(Math.abs(e - (Math.floor(Date.now() / 1000) + 60)) <= 1);
+});
+
+test("verifyToken rejects a signed token whose expiry is not a number", async () => {
+  // What older versions minted for the lifetimes above: correctly signed, but
+  // with an expiry that can't be honoured. Invalid now, not eternal.
+  const { createHmac } = await import("node:crypto");
+  const forge = (payload) => {
+    const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    return `${body}.${createHmac("sha256", "secret").update(body).digest("base64url")}`;
+  };
+  assert.equal(await verifyToken("secret", forge({ s: "u", p: "session" }), "session"), "u", "the forge helper signs correctly");
+  for (const e of [null, "17984052143600", "soon", {}, true]) {
+    assert.equal(await verifyToken("secret", forge({ s: "u", p: "session", e }), "session"), null, `for ${JSON.stringify(e)}`);
+  }
+});
+
+test("verifyToken / verifyPassword: a missing value is a failed check, not a throw", async () => {
+  for (const bad of [undefined, null, 42, {}]) {
+    assert.equal(await verifyToken("secret", bad, "session"), null);
+    assert.equal(await verifyPassword("pw", bad), false);
+    assert.equal(await verifyPassword(bad, await hashPassword("pw")), false);
+  }
+});
+
+test("createSessionCookie refuses a bad ttlSeconds instead of issuing an endless session", async () => {
+  for (const bad of [NaN, Infinity, 0, -60, "3600"]) {
+    const cfg = { secret: "s", cookieName: "sess", ttlSeconds: bad };
+    await assert.rejects(() => createSessionCookie(cfg, "u"), RangeError, `for ${String(bad)}`);
+  }
+  const c = await createSessionCookie({ secret: "s", cookieName: "sess", ttlSeconds: 90.7 }, "u");
+  assert.ok(c.includes("Max-Age=90"), "Max-Age is a whole number of seconds");
+  assert.ok((await createSessionCookie({ secret: "s", cookieName: "sess" }, "u")).includes(`Max-Age=${30 * 24 * 60 * 60}`));
+});
+
+// ---------------------------------------------------------------- cookie values
+test("serializeCookie: a value can't add attributes, and round-trips through readCookie", () => {
+  for (const value of ["/next; Domain=other.example", "a b", 'say "hi", ok', "back\\slash", "naïve ☃ 😀", "tab\there", "line\r\nbreak"]) {
+    const header = serializeCookie("c", value);
+    const attrs = header.split("; ");
+    assert.deepEqual(attrs.slice(1), ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"], `attributes intact for ${JSON.stringify(value)}`);
+    assert.ok(/^c=[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*$/.test(attrs[0]), `only cookie-octets in ${attrs[0]}`);
+    const req = new Request("https://x.com", { headers: { Cookie: attrs[0] } });
+    assert.equal(readCookie(req, "c"), value);
+  }
+});
+
+test("serializeCookie: values that were already safe are byte-identical", async () => {
+  const token = await signToken("secret", "owner@x.com", "session", 60);
+  for (const value of [token, "", "v", "a%20b", "abc-_.~!*'()", "k=v&x=y", encodeURIComponent("/next; x")]) {
+    assert.equal(serializeCookie("c", value).split("; ")[0], `c=${value}`);
+  }
+});

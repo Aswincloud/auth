@@ -47,7 +47,16 @@ export async function signToken(
   expSeconds?: number,
 ): Promise<string> {
   const payload: Payload = { s: subject, p: purpose };
-  if (expSeconds) payload.e = Math.floor(Date.now() / 1000) + expSeconds;
+  // Omitted (or 0) means "never expires". Anything else must be a real number:
+  // NaN/Infinity serialize to no expiry at all, and a string ("3600" straight
+  // from an env var) concatenates into a timestamp far in the future. Either
+  // would silently mint a token that never expires, so refuse instead.
+  if (expSeconds !== undefined && expSeconds !== null) {
+    if (typeof expSeconds !== "number" || !Number.isFinite(expSeconds)) {
+      throw new RangeError("@aswincloud/auth: token lifetime must be a finite number of seconds");
+    }
+    if (expSeconds !== 0) payload.e = Math.floor(Date.now() / 1000) + expSeconds;
+  }
   const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
   const sig = b64urlEncode(await hmac(secret, body));
   return `${body}.${sig}`;
@@ -59,6 +68,9 @@ export async function verifyToken(
   token: string,
   purpose: string,
 ): Promise<string | null> {
+  // Callers hand this whatever a request carried (a missing JSON field arrives
+  // as undefined); that is an invalid token, not a crash.
+  if (typeof token !== "string") return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, sig] = parts as [string, string];
@@ -76,6 +88,11 @@ export async function verifyToken(
     return null;
   }
   if (!payload || typeof payload !== "object" || payload.p !== purpose) return null;
-  if (payload.e && payload.e < Math.floor(Date.now() / 1000)) return null;
+  // An expiry that is present but not a number can't be honoured; treat the
+  // token as invalid rather than as one that never expires.
+  if (payload.e !== undefined) {
+    if (typeof payload.e !== "number" || !Number.isFinite(payload.e)) return null;
+    if (payload.e < Math.floor(Date.now() / 1000)) return null;
+  }
   return typeof payload.s === "string" ? payload.s : null;
 }
