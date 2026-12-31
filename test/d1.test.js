@@ -840,3 +840,43 @@ test("verifyOtp unverifiedOnly: a code can't stand in for the password of a veri
   // Default behaviour is unchanged: without the option the same code is accepted.
   assert.equal((await verifyOtp(db, { email: "v@x.com", code, secret: SECRET })).ok, true);
 });
+
+test("a failed send doesn't arm the resend cooldown: the retry really sends", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const down = async () => { throw new Error("provider down"); };
+  // New account, provider down, then back up.
+  assert.deepEqual(await signup(db, { email: "s@x.com", password: "password1", secret: SECRET, sendEmail: down }), { ok: false, error: "send_failed" });
+  assert.equal((await signup(db, { email: "s@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail })).ok, true);
+  assert.equal(c.sent.length, 1); // was 0: the retry answered "pending" inside the cooldown and sent nothing
+  assert.equal((await verifyOtp(db, { email: "s@x.com", code: codeFrom(c.sent[0]), secret: SECRET })).ok, true);
+
+  // Same for resendOtp, and for a template that throws.
+  await signup(db, { email: "r@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail });
+  db._otps.get("r@x.com").created_at -= 3600;
+  assert.deepEqual(await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: down }), { ok: false, error: "send_failed" });
+  assert.deepEqual(await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: c.sendEmail, renderOtp: () => { throw new Error("template bug"); } }), { ok: false, error: "send_failed" });
+  assert.deepEqual(await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: c.sendEmail }), { ok: true, status: "sent" });
+  assert.equal((await verifyOtp(db, { email: "r@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  assert.deepEqual(await signup(db, { email: "t@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, renderOtp: () => { throw new Error("template bug"); } }), { ok: false, error: "send_failed" });
+});
+
+test("verifyOtp: a code sent as a JSON number keeps its leading zeros", async () => {
+  const { hashOtp, upsertOtp } = await import("../dist/d1/index.js");
+  const db = makeFakeDb();
+  await createUser(db, { id: "z1", email: "z@x.com", passwordHash: await hashPassword("password1") });
+  await upsertOtp(db, "z@x.com", await hashOtp("012345", SECRET), Math.floor(Date.now() / 1000) + 600);
+  assert.equal((await verifyOtp(db, { email: "z@x.com", code: 12345, secret: SECRET })).ok, true);
+});
+
+test("requestEmailChange: a missing secret or appUrl, or a throwing template, is send_failed, not a throw", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "u1", email: "old@x.com", passwordHash: await hashPassword("password1") });
+  const c = collector();
+  const base = { userId: "u1", newEmail: "new@x.com", sendEmail: c.sendEmail, secret: SECRET, appUrl: "https://s.com" };
+  for (const over of [{ secret: "" }, { appUrl: undefined }, { renderEmailChange: () => { throw new Error("template bug"); } }]) {
+    assert.deepEqual(await requestEmailChange(db, { ...base, ...over }), { ok: false, error: "send_failed" });
+  }
+  assert.equal(c.sent.length, 0);
+  assert.equal((await requestEmailChange(db, base)).ok, true);
+});

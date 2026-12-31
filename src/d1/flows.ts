@@ -90,6 +90,20 @@ async function linkStamp(user: { password_hash: string; email: string }): Promis
 const otpLockedOut = (otp: { attempts: number; expires_at: number } | null) =>
   !!otp && otp.attempts >= OTP_MAX_ATTEMPTS && otp.expires_at > nowSec();
 
+/**
+ * The code just stored never reached the inbox. Left in place it would start
+ * the resend cooldown, so the retry would be told "sent" (or "cooldown") with
+ * no email on its way. Drop it: nobody holds this code, and the previous one
+ * was already replaced. Best-effort, so the caller still reports send_failed.
+ */
+async function dropUnsentOtp(db: D1Database, email: string): Promise<void> {
+  try {
+    await deleteOtp(db, email);
+  } catch {
+    // the send failure is what the caller needs to hear about
+  }
+}
+
 // ---- signup + OTP verification --------------------------------------------
 
 export async function signup(
@@ -133,10 +147,11 @@ export async function signup(
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
   await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, pending);
   const ttlMinutes = Math.round(ttl / 60);
-  const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
   try {
+    const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
     await args.sendEmail({ to: email, ...tpl });
   } catch {
+    await dropUnsentOtp(db, email);
     return { ok: false, error: "send_failed" };
   }
   return { ok: true, status: "pending_verification" };
@@ -186,7 +201,9 @@ export async function verifyOtp(
 
   // Codes get pasted with stray spaces ("123 456", trailing newline); only the
   // digits are part of the code.
-  const candidate = await hashOtp(String(args.code).replace(/\s/g, ""), args.secret);
+  // A code sent as a JSON number has lost its leading zeros ("012345" → 12345).
+  const typed = typeof args.code === "number" ? String(args.code).padStart(6, "0") : String(args.code);
+  const candidate = await hashOtp(typed.replace(/\s/g, ""), args.secret);
   if (!otpHashEquals(candidate, otp.code_hash)) return { ok: false, error: "invalid_code" };
   // Checked only after the guess is spent and compared, so the answer (and how
   // long it takes) is the same as for a wrong code.
@@ -232,10 +249,11 @@ export async function resendOtp(
   // verifyOtp (the inbox owner decides; nothing pending is used).
   await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null);
   const ttlMinutes = Math.round(ttl / 60);
-  const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
   try {
+    const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
     await args.sendEmail({ to: email, ...tpl });
   } catch {
+    await dropUnsentOtp(db, email);
     return { ok: false, error: "send_failed" };
   }
   return { ok: true, status: "sent" };
@@ -407,12 +425,14 @@ export async function requestEmailChange(
   // function of (password, email) only, so a link does come back to life if
   // the account returns to this exact email with the same password before the
   // link expires; closing that too would need a per-user counter column.
-  const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}:${newEmail}`, "email_change", ttl);
-  const path = args.confirmPath ?? "/confirm-email";
-  const confirmUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
-  const ttlHours = Math.max(1, Math.round(ttl / 3600));
-  const tpl = args.renderEmailChange?.({ confirmUrl, newEmail, ttlHours }) ?? emailChangeEmail({ confirmUrl, newEmail, ttlHours, appName: args.appName });
+  // Building the link is inside the try as well: a missing secret or appUrl, or
+  // a template that throws, is a failed send, not an exception (flows never throw).
   try {
+    const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}:${newEmail}`, "email_change", ttl);
+    const path = args.confirmPath ?? "/confirm-email";
+    const confirmUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
+    const ttlHours = Math.max(1, Math.round(ttl / 3600));
+    const tpl = args.renderEmailChange?.({ confirmUrl, newEmail, ttlHours }) ?? emailChangeEmail({ confirmUrl, newEmail, ttlHours, appName: args.appName });
     await args.sendEmail({ to: newEmail, ...tpl }); // sent to the NEW address — proves control
   } catch {
     return { ok: false, error: "send_failed" };
