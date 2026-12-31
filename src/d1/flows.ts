@@ -264,6 +264,14 @@ export async function requestPasswordReset(
   const email = normEmail(args.email);
   const user = await getUserByEmail(db, email);
   if (user) {
+    // A logger that throws or rejects must not change the answer either.
+    const report = async (e: unknown) => {
+      try {
+        await args.onError?.(e);
+      } catch {
+        // ignore
+      }
+    };
     const send = async () => {
       // Everything in here runs only when the account exists, so nothing in it
       // may throw: an error (a missing secret or appUrl, a failing template)
@@ -282,17 +290,22 @@ export async function requestPasswordReset(
       } catch (e) {
         // Swallow — never reveal send success/failure. Report it where the
         // site's logs can see it, since a misconfiguration is otherwise silent.
-        try {
-          args.onError?.(e);
-        } catch {
-          // a throwing logger must not change the answer either
-        }
+        await report(e);
       }
     };
     if (typeof args.waitUntil === "function") {
       // Deferred: nothing that happens in the background (a send failure, a
-      // misconfigured secret) may surface as an unhandled rejection.
-      args.waitUntil(send().catch(() => {}));
+      // misconfigured secret) may surface as an unhandled rejection. send()
+      // never rejects.
+      const sending = send();
+      try {
+        args.waitUntil(sending);
+      } catch (e) {
+        // e.g. ctx.waitUntil passed without .bind(ctx). Still only reached for
+        // a registered address, so finish the send here rather than throw.
+        await report(e);
+        await sending;
+      }
     } else {
       await send();
     }
@@ -390,8 +403,10 @@ export async function requestEmailChange(
   // Subject binds BOTH the userId and the target email so the confirm link
   // can't be retargeted to a different address.
   // Also bind the link stamp, so the link dies if the password changes, and
-  // once the email has changed (by this link or another): it can't be replayed
-  // later to move the account back to this address.
+  // once the email has changed (by this link or another). The stamp is a
+  // function of (password, email) only, so a link does come back to life if
+  // the account returns to this exact email with the same password before the
+  // link expires; closing that too would need a per-user counter column.
   const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}:${newEmail}`, "email_change", ttl);
   const path = args.confirmPath ?? "/confirm-email";
   const confirmUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;

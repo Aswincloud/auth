@@ -760,7 +760,7 @@ test("a password-reset link dies once the account's email has changed", async ()
   assert.equal((await resetPassword(db, { token: tokenFrom(c.sent.at(-1)), newPassword: "newinbox1", secret: SECRET })).ok, true);
 });
 
-test("an email-change link works once: it can't be replayed after a later change", async () => {
+test("an email-change link dies once the email has changed: no replay after a later change", async () => {
   const db = makeFakeDb();
   await createUser(db, { id: "u1", email: "a@x.com", passwordHash: await hashPassword("password1") });
   const c = collector();
@@ -813,6 +813,13 @@ test("requestPasswordReset: a misconfiguration answers the same for registered a
   }
   assert.equal(c.sent.length, 0);
   assert.equal(seen.length, broken.length); // reported once per failure, for the real account only
+  // Nor does a waitUntil that throws (ctx.waitUntil passed unbound) or a logger that rejects.
+  const before = seen.length;
+  assert.deepEqual(await requestPasswordReset(db, { sendEmail: c.sendEmail, secret: SECRET, appUrl: "https://s.com", email: "a@x.com",
+    waitUntil: () => { throw new TypeError("Illegal invocation"); }, onError: (e) => seen.push(e) }), { ok: true });
+  assert.equal(seen.length, before + 1);
+  assert.equal(c.sent.length, 1); // the email still went out
+  assert.deepEqual(await requestPasswordReset(db, { sendEmail: c.sendEmail, secret: "", appUrl: "https://s.com", email: "a@x.com", onError: async () => { throw new Error("log down"); } }), { ok: true });
   // A logger that throws doesn't change the answer.
   assert.deepEqual(await requestPasswordReset(db, { sendEmail: c.sendEmail, secret: "", appUrl: "https://s.com", email: "a@x.com", onError: () => { throw new Error("log down"); } }), { ok: true });
 });

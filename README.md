@@ -297,8 +297,9 @@ address is told about the change (`emailChangedNoticeEmail`). Both are optional.
 
 **Emailed links follow the inbox.** Reset and email-change links are bound to
 the account's password *and* its email at the time they were sent. A reset link
-stops working once the password or the email changes, and an email-change link
-works once. (Links issued by 0.7.1 or earlier stop working on upgrade; they
+stops working once the password or the email changes, and so does an
+email-change link, including the one just used. (A link revives only if the
+account goes back to the same email and password before it expires.) (Links issued by 0.7.1 or earlier stop working on upgrade; they
 last an hour by default, so ask again for a fresh one.)
 
 `resendOtp` re-issues the code with the same guess budget, but **clears any
