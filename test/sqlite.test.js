@@ -109,3 +109,31 @@ test("sqlite: reset, oauth link and removal run against the real schema", { skip
   assert.equal(await getUserById(db, "uf"), null);
   assert.equal(await getUserByOAuthIdentity(db, "google", "g-1"), null);
 });
+
+test("sqlite: a pre-0.6.0 otp_codes table gets its missing column on first use, per database", { skip }, async () => {
+  const oldSchema = readFileSync(new URL("../schema.sql", import.meta.url), "utf8")
+    .replace(/created_at INTEGER NOT NULL,\n\s*pending_password_hash TEXT[^\n]*\n/, "created_at INTEGER NOT NULL\n");
+  const columns = (db) => db._raw.prepare("PRAGMA table_info(otp_codes)").all().map((c) => c.name);
+  const c = collector();
+  // Two old databases in one process: each must be migrated, not just the first.
+  for (const email of ["one@x.com", "two@x.com"]) {
+    const db = makeDb();
+    db._raw.exec("DROP TABLE otp_codes");
+    db._raw.exec(oldSchema);
+    assert.ok(!columns(db).includes("pending_password_hash"));
+    assert.equal((await signup(db, { email, password: "password1", secret: SECRET, sendEmail: c.sendEmail })).ok, true);
+    assert.ok(columns(db).includes("pending_password_hash"));
+    assert.equal((await resendOtp(db, { email, secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+    assert.equal((await verifyOtp(db, { email, code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  }
+});
+
+test("sqlite: a current schema is never sent an ALTER TABLE", { skip }, async () => {
+  const db = makeDb();
+  const seen = [];
+  const spy = { prepare: (sql) => { seen.push(sql); return db.prepare(sql); } };
+  const c = collector();
+  assert.equal((await signup(spy, { email: "new@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail })).ok, true);
+  assert.ok(seen.some((q) => q.includes("INSERT INTO otp_codes")));
+  assert.ok(!seen.some((q) => q.includes("ALTER TABLE")));
+});
