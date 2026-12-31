@@ -302,8 +302,22 @@ before putting it in a redirect URL.
 Pure email templates ship too (`passwordResetEmail`, `verifyEmail`, `otpEmail`,
 `emailChangeEmail`, `emailChangedNoticeEmail`, `accountDeletedEmail`) returning
 `{ subject, html, text }` — use them or write your own. Matching React pages:
-`ForgotPasswordPage`, `ResetPasswordPage`, `VerifyEmailPage` from
+`SignupPage`, `ForgotPasswordPage`, `ResetPasswordPage`, `VerifyEmailPage` from
 `@aswincloud/auth/react`.
+
+```tsx
+import { SignupPage } from "@aswincloud/auth/react";
+
+// POSTs { email, password } to /api/auth/signup (→ signup), then shows the code
+// step, which POSTs { email, code, password } to /api/auth/verify (→ verifyOtp).
+<SignupPage loginHref="/login" nextHref="/dashboard" />;
+```
+
+`SignupPage` keeps the chosen password in memory and sends it again with the
+code, so wiring your verify endpoint to `verifyOtp({ email, code, password })`
+gives you the recommended behaviour above with no extra work. Endpoints are
+overridable (`action`, `verifyAction`, `resendAction`); `ssoSlot` takes
+`<SsoButtons />` as on `LoginPage`.
 
 **Branded emails** — to keep your own look instead of the built-in template,
 pass a `render*` override to the sending flows; it gets the dynamic bits and

@@ -20,6 +20,12 @@ export interface VerifyEmailPageProps {
    */
   password?: string;
   title?: string;
+  /**
+   * Focus the code field when the page appears. Off by default; SignupPage
+   * turns it on because it swaps this page in after its own form is submitted,
+   * which would otherwise leave keyboard focus nowhere.
+   */
+  autoFocusCode?: boolean;
   /** Where to go after successful verification (e.g. "/dashboard"). */
   nextHref?: string;
   onSuccess?: () => void;
@@ -51,6 +57,7 @@ export function VerifyEmailPage({
   email: emailProp,
   password,
   title = "Verify your email",
+  autoFocusCode = false,
   nextHref,
   onSuccess,
   onError,
@@ -163,6 +170,7 @@ export function VerifyEmailPage({
             onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
             style={{ ...s.input, letterSpacing: "0.3em", textAlign: "center", fontSize: 20 }}
             autoComplete="one-time-code"
+            autoFocus={autoFocusCode}
           />
         </label>
         <button type="submit" disabled={submitting} aria-busy={submitting} style={submitting ? { ...s.button, opacity: 0.7, cursor: "progress" } : s.button}>

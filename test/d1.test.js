@@ -40,6 +40,7 @@ import {
   ForgotPasswordPage,
   ResetPasswordPage,
   VerifyEmailPage,
+  SignupPage,
 } from "../dist/react/index.js";
 import { makeFakeDb } from "./fake-d1.js";
 
@@ -777,4 +778,20 @@ test("an email-change link works once: it can't be replayed after a later change
   // The old link to b@x.com must not move the account back.
   assert.equal((await confirmEmailChange(db, { token: toB, secret: SECRET })).error, "invalid_token");
   assert.equal((await getUserById(db, "u1")).email, "c@x.com");
+});
+
+test("SignupPage renders the form, the sign-in link and the SSO slot", async () => {
+  const html = renderToStaticMarkup(h(SignupPage, { loginHref: "/login", ssoSlot: h("div", { id: "sso" }) }));
+  assert.ok(html.includes("Create your account") && html.includes("Create account"));
+  assert.ok(html.includes('type="email"') && html.includes('autoComplete="email"'));
+  assert.ok(html.includes('type="password"') && html.includes('autoComplete="new-password"') && html.includes('minLength="8"'));
+  assert.ok(html.includes("At least 8 characters."));
+  assert.ok(html.includes('href="/login"') && html.includes('id="sso"'));
+  assert.ok(!html.includes('role="alert"')); // nothing has gone wrong yet
+  assert.ok(!renderToStaticMarkup(h(SignupPage, {})).includes("Sign in")); // link hidden without loginHref
+  assert.ok(renderToStaticMarkup(h(SignupPage, { minPasswordLength: 12 })).includes("At least 12 characters."));
+
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../dist/react/SignupPage.js", import.meta.url), "utf8");
+  assert.ok(!/from\s+["']next/.test(src), "SignupPage leaked next/*");
 });
