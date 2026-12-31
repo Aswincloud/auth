@@ -84,6 +84,12 @@ if (!who) return Response.redirect(new URL("/api/auth/login", req.url), 302);
 session that never expires, so convert first: `ttlSeconds: Number(env.SESSION_TTL) || undefined`.
 `signToken` likewise rejects a lifetime that isn't a finite number.
 
+**Tip — use a `__Host-` cookie name** (`cookieName: "__Host-sess"`,
+`stateCookieName: "__Host-oauth_state"`). Browsers only accept such a cookie
+when it is `Secure`, has `Path=/` and no `Domain` — which is what this package
+already sends — so another subdomain of your domain can't plant or overwrite
+it. Renaming the session cookie signs existing users out once.
+
 `serializeCookie(name, value)` percent-encodes characters that are not legal in
 a cookie value (space, `;`, `,`, `"`, `\`, controls, non-ASCII) and `readCookie`
 decodes them, so a value can't add attributes to the cookie.
@@ -253,7 +259,8 @@ const sendEmail: EmailSender = async ({ to, subject, html, text }) => {
 await requestPasswordReset(env.DB, {
   email, secret: env.TOKEN_SECRET, sendEmail, appUrl: origin,
   waitUntil: ctx.waitUntil.bind(ctx), // send after responding, so timing doesn't reveal the account
-}); // always { ok: true } — no account enumeration
+  onError: (e) => console.error("reset email failed", e), // optional: the only place a failure shows up
+}); // always { ok: true } — no account enumeration, even when misconfigured
 
 // POST /api/auth/reset
 const r = await resetPassword(env.DB, { token, newPassword, secret: env.TOKEN_SECRET });
@@ -274,6 +281,14 @@ password is never touched):
 const v = await verifyOtp(env.DB, { email, code, password, secret: env.TOKEN_SECRET });
 // <VerifyEmailPage password={passwordFromSignupForm} /> POSTs { email, code, password }
 ```
+
+**Codes and existing accounts.** `signup` emails a code to any address,
+registered or not, so its answer doesn't reveal which. By default `verifyOtp`
+accepts that code for an already-verified account too, so an endpoint that
+issues a session on success lets the code stand in for the password. If a
+password (or OAuth) should be the only way into an existing account, pass
+`unverifiedOnly: true` — a verified account's code then gets the ordinary
+`invalid_code`. Either way, rate-limit the signup and verify endpoints.
 
 **Email changes.** Changing the email and then resetting the password takes
 over an account, so pass `currentPassword` to `requestEmailChange` to

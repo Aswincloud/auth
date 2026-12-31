@@ -152,10 +152,18 @@ export async function signup(
  * for an address; passing the password here means the inbox owner — not the
  * most recent signup caller — decides the account's password. It never changes
  * the password of an already-verified account.
+ *
+ * `unverifiedOnly` (optional, default false): refuse a code for an account that
+ * is already verified, with the same `invalid_code` as a wrong code. `signup`
+ * emails a code to any address, registered or not (so its answer doesn't
+ * reveal which), and by default a correct code succeeds here for a verified
+ * account too. A site that signs the user in on success therefore accepts the
+ * 6-digit code in place of the password. Set this on sites where a password
+ * (or OAuth) should be the only way into an existing account.
  */
 export async function verifyOtp(
   db: D1Database,
-  args: { email: string; code: string; secret: string; password?: string },
+  args: { email: string; code: string; secret: string; password?: string; unverifiedOnly?: boolean },
 ): Promise<Result<"too_many_attempts" | "invalid_code" | "weak_password", { userId: string; email: string }>> {
   // Checked before anything else so it reveals nothing about the account and
   // doesn't spend a guess.
@@ -180,6 +188,9 @@ export async function verifyOtp(
   // digits are part of the code.
   const candidate = await hashOtp(String(args.code).replace(/\s/g, ""), args.secret);
   if (!otpHashEquals(candidate, otp.code_hash)) return { ok: false, error: "invalid_code" };
+  // Checked only after the guess is spent and compared, so the answer (and how
+  // long it takes) is the same as for a wrong code.
+  if (args.unverifiedOnly === true && user.email_verified === 1) return { ok: false, error: "invalid_code" };
 
   // The password chosen at a re-signup of an unverified account takes effect
   // only now that the caller has proved they control the inbox.
@@ -241,28 +252,41 @@ export async function resendOtp(
  * is awaited the response time tells a caller whether the address is
  * registered. With `waitUntil` the email is sent after the function returns,
  * and both cases answer after the same single lookup.
+ *
+ * `onError` (optional): called with whatever went wrong while building or
+ * sending the email (the caller still gets { ok: true }). Use it to log, e.g.
+ * `onError: (e) => console.error("reset email failed", e)`.
  */
 export async function requestPasswordReset(
   db: D1Database,
-  args: { email: string; secret: string; sendEmail: EmailSender; appUrl: string; resetPath?: string; ttlSeconds?: number; appName?: string; renderReset?: RenderReset; waitUntil?: (promise: Promise<unknown>) => void },
+  args: { email: string; secret: string; sendEmail: EmailSender; appUrl: string; resetPath?: string; ttlSeconds?: number; appName?: string; renderReset?: RenderReset; waitUntil?: (promise: Promise<unknown>) => void; onError?: (error: unknown) => void },
 ): Promise<{ ok: true }> {
   const email = normEmail(args.email);
   const user = await getUserByEmail(db, email);
   if (user) {
     const send = async () => {
-      const ttl = args.ttlSeconds ?? 60 * 60; // 1h
-      // Binding the link stamp makes the link single-use: once the password
-      // changes (by this link or any other way) the stamp changes and the link
-      // dies. It dies the same way if the account's email changes.
-      const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}`, "password_reset", ttl);
-      const path = args.resetPath ?? "/reset";
-      const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
-      const ttlHours = Math.max(1, Math.round(ttl / 3600));
-      const tpl = args.renderReset?.({ resetUrl, ttlHours }) ?? passwordResetEmail({ resetUrl, ttlHours, appName: args.appName });
+      // Everything in here runs only when the account exists, so nothing in it
+      // may throw: an error (a missing secret or appUrl, a failing template)
+      // would turn into a 500 for registered addresses only.
       try {
+        const ttl = args.ttlSeconds ?? 60 * 60; // 1h
+        // Binding the link stamp makes the link single-use: once the password
+        // changes (by this link or any other way) the stamp changes and the link
+        // dies. It dies the same way if the account's email changes.
+        const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}`, "password_reset", ttl);
+        const path = args.resetPath ?? "/reset";
+        const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
+        const ttlHours = Math.max(1, Math.round(ttl / 3600));
+        const tpl = args.renderReset?.({ resetUrl, ttlHours }) ?? passwordResetEmail({ resetUrl, ttlHours, appName: args.appName });
         await args.sendEmail({ to: email, ...tpl });
-      } catch {
-        // swallow — never reveal send success/failure
+      } catch (e) {
+        // Swallow — never reveal send success/failure. Report it where the
+        // site's logs can see it, since a misconfiguration is otherwise silent.
+        try {
+          args.onError?.(e);
+        } catch {
+          // a throwing logger must not change the answer either
+        }
       }
     };
     if (typeof args.waitUntil === "function") {

@@ -795,3 +795,41 @@ test("SignupPage renders the form, the sign-in link and the SSO slot", async () 
   const src = readFileSync(new URL("../dist/react/SignupPage.js", import.meta.url), "utf8");
   assert.ok(!/from\s+["']next/.test(src), "SignupPage leaked next/*");
 });
+
+test("requestPasswordReset: a misconfiguration answers the same for registered and unknown addresses", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "u1", email: "a@x.com", passwordHash: await hashPassword("oldpassw") });
+  const c = collector();
+  const seen = [];
+  const broken = [
+    { secret: "", appUrl: "https://s.com" },             // secret not set
+    { secret: SECRET, appUrl: undefined },                // appUrl not set
+    { secret: SECRET, appUrl: "https://s.com", renderReset: () => { throw new Error("template bug"); } },
+  ];
+  for (const cfg of broken) {
+    for (const email of ["a@x.com", "nobody@x.com"]) {
+      assert.deepEqual(await requestPasswordReset(db, { sendEmail: c.sendEmail, ...cfg, email, onError: (e) => seen.push(e) }), { ok: true });
+    }
+  }
+  assert.equal(c.sent.length, 0);
+  assert.equal(seen.length, broken.length); // reported once per failure, for the real account only
+  // A logger that throws doesn't change the answer.
+  assert.deepEqual(await requestPasswordReset(db, { sendEmail: c.sendEmail, secret: "", appUrl: "https://s.com", email: "a@x.com", onError: () => { throw new Error("log down"); } }), { ok: true });
+});
+
+test("verifyOtp unverifiedOnly: a code can't stand in for the password of a verified account", async () => {
+  const db = makeFakeDb();
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail };
+  await signup(db, { ...base, email: "v@x.com", password: "password1" });
+  // A new account verifies as usual with the option on.
+  const first = await verifyOtp(db, { email: "v@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET, unverifiedOnly: true });
+  assert.equal(first.ok, true);
+
+  // Anyone can call signup for that address again; the owner gets a code.
+  await signup(db, { ...base, email: "v@x.com", password: "attacker1" });
+  const code = codeFrom(c.sent.at(-1));
+  assert.deepEqual(await verifyOtp(db, { email: "v@x.com", code, secret: SECRET, unverifiedOnly: true }), { ok: false, error: "invalid_code" });
+  // Default behaviour is unchanged: without the option the same code is accepted.
+  assert.equal((await verifyOtp(db, { email: "v@x.com", code, secret: SECRET })).ok, true);
+});
