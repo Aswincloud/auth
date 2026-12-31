@@ -2,10 +2,11 @@
 //
 // The stamp is a short fingerprint of the user's current password hash. It
 // changes whenever the password changes (set, reset, or wiped to OAuth-only),
-// so anything that embeds it — a password-reset link, an email-change link, a
-// site's session token — stops working the moment the password changes. That
-// makes reset links single-use and lets a site sign out every other session on
-// a password change, with no extra column or revocation list.
+// so anything that embeds it — a site's session token, say — stops working the
+// moment the password changes. That lets a site sign out every other session on
+// a password change, with no extra column or revocation list. The emailed links
+// (password reset, email change) use the same idea with the account's email
+// mixed in as well: see linkStamp in flows.ts.
 
 import { sha256Hex } from "../random.js";
 import { verifyPassword } from "../passwords.js";

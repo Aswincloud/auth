@@ -56,7 +56,7 @@ export function emailAllowed(args: {
   owners?: string;
   domains?: string;
 }): boolean {
-  const email = (args.email ?? "").trim().toLowerCase();
+  const email = typeof args.email === "string" ? args.email.trim().toLowerCase() : "";
   if (!email) return false;
 
   switch (args.mode) {
@@ -71,5 +71,9 @@ export function emailAllowed(args: {
       // isOwner's empty-list="anyone" rule: only consult it when owners is non-empty.
       return parseAllowlist(args.owners).size > 0 && isOwner(args.owners, email);
     }
+    default:
+      // A mode that isn't one of the three (a raw env string that skipped
+      // parseAccessMode, e.g. "Public" or undefined) allows nobody.
+      return false;
   }
 }

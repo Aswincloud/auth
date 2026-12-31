@@ -619,3 +619,48 @@ test("serializeCookie: values that were already safe are byte-identical", async 
     assert.equal(serializeCookie("c", value).split("; ")[0], `c=${value}`);
   }
 });
+
+test("isOwner / emailAllowed: a missing or non-string email is nobody, not a throw", () => {
+  for (const bad of [undefined, null, 42, {}]) {
+    assert.equal(isOwner("", bad), false); // not even under the allow-anyone empty list
+    assert.equal(isOwner("a@x.com", bad), false);
+    for (const mode of ["public", "owners", "domain"]) {
+      assert.equal(emailAllowed({ mode, email: bad, owners: "a@x.com", domains: "x.com" }), false);
+    }
+  }
+});
+
+test("emailAllowed: a mode that isn't one of the three allows nobody", () => {
+  for (const mode of [undefined, "", "Public", "everyone"]) {
+    assert.equal(emailAllowed({ mode, email: "a@x.com", owners: "a@x.com", domains: "x.com" }), false);
+  }
+});
+
+test("github: a profile without a user id is userinfo_failed, not the id \"undefined\"", async () => {
+  const run = async (profile, emails) => {
+    const state = await signToken(OAUTH.stateSecret, "github:nonce-1", "oauth_state", 600);
+    const req = new Request(`https://site.com/cb?code=abc&state=${encodeURIComponent(state)}`, {
+      headers: { cookie: `oauth_state=${state}` },
+    });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/login/oauth/access_token")) return Response.json({ access_token: "at" });
+      if (u.endsWith("/user/emails")) return Response.json(emails ?? []);
+      return Response.json(profile);
+    };
+    try {
+      return await handleOAuthCallback(OAUTH, "github", req);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  assert.deepEqual(await run({ email: "a@b.com" }), { ok: false, error: "userinfo_failed" });
+  assert.deepEqual(await run({ id: null, email: "a@b.com" }), { ok: false, error: "userinfo_failed" });
+  assert.deepEqual(await run({ id: 7, email: "a@b.com" }), { ok: true, user: { providerUserId: "7", email: "a@b.com", emailVerified: true } });
+  // The /user/emails fallback: only an explicit verified:true counts.
+  assert.deepEqual(await run({ id: 7, email: null }, [{ email: "p@b.com", primary: true, verified: true }]),
+    { ok: true, user: { providerUserId: "7", email: "p@b.com", emailVerified: true } });
+  assert.deepEqual(await run({ id: 7, email: null }, [{ email: "p@b.com", primary: true, verified: "yes" }]),
+    { ok: false, error: "email_not_verified" });
+});

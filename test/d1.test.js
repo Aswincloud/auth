@@ -736,3 +736,45 @@ test("requestPasswordReset with waitUntil answers before the email is sent, for 
   await requestPasswordReset(db, { ...base, email: "wait@x.com", secret: "", waitUntil: (p) => failing.push(p) });
   assert.deepEqual(await Promise.all(failing), [undefined, undefined]);
 });
+
+// ---------------------------------------------------------------- links are bound to the account's email
+test("a password-reset link dies once the account's email has changed", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "u1", email: "old@x.com", passwordHash: await hashPassword("oldpassw") });
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" };
+  // A reset link lands in the old inbox...
+  await requestPasswordReset(db, { ...base, email: "old@x.com" });
+  const resetToken = tokenFrom(c.sent.at(-1));
+  // ...then the account moves to a new address.
+  await requestEmailChange(db, { ...base, userId: "u1", newEmail: "new@x.com" });
+  assert.equal((await confirmEmailChange(db, { token: tokenFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+
+  const before = await passwordOf(db, "u1");
+  assert.equal((await resetPassword(db, { token: resetToken, newPassword: "oldinbox1", secret: SECRET })).error, "invalid_token");
+  assert.equal(await passwordOf(db, "u1"), before);
+
+  // A link requested for the new address works as usual.
+  await requestPasswordReset(db, { ...base, email: "new@x.com" });
+  assert.equal((await resetPassword(db, { token: tokenFrom(c.sent.at(-1)), newPassword: "newinbox1", secret: SECRET })).ok, true);
+});
+
+test("an email-change link works once: it can't be replayed after a later change", async () => {
+  const db = makeFakeDb();
+  await createUser(db, { id: "u1", email: "a@x.com", passwordHash: await hashPassword("password1") });
+  const c = collector();
+  const base = { secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" };
+  await requestEmailChange(db, { ...base, userId: "u1", newEmail: "b@x.com" });
+  const toB = tokenFrom(c.sent.at(-1));
+  // Two links outstanding at once: only the first one used takes effect.
+  await requestEmailChange(db, { ...base, userId: "u1", newEmail: "other@x.com" });
+  const toOther = tokenFrom(c.sent.at(-1));
+  assert.equal((await confirmEmailChange(db, { token: toB, secret: SECRET })).ok, true);
+  assert.equal((await confirmEmailChange(db, { token: toOther, secret: SECRET })).error, "invalid_token");
+
+  await requestEmailChange(db, { ...base, userId: "u1", newEmail: "c@x.com" });
+  assert.equal((await confirmEmailChange(db, { token: tokenFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  // The old link to b@x.com must not move the account back.
+  assert.equal((await confirmEmailChange(db, { token: toB, secret: SECRET })).error, "invalid_token");
+  assert.equal((await getUserById(db, "u1")).email, "c@x.com");
+});

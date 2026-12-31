@@ -280,6 +280,12 @@ over an account, so pass `currentPassword` to `requestEmailChange` to
 re-authenticate the request, and `sendEmail` to `confirmEmailChange` so the old
 address is told about the change (`emailChangedNoticeEmail`). Both are optional.
 
+**Emailed links follow the inbox.** Reset and email-change links are bound to
+the account's password *and* its email at the time they were sent. A reset link
+stops working once the password or the email changes, and an email-change link
+works once. (Links issued by 0.7.1 or earlier stop working on upgrade; they
+last an hour by default, so ask again for a fresh one.)
+
 `resendOtp` re-issues the code with the same guess budget, but **clears any
 password a re-signup left pending**: anyone can call `signup` for an unverified
 address, so that password may not be the inbox owner's. To let the person who
@@ -294,9 +300,10 @@ absent JSON key) gets the flow's normal error code; a `provider_error:<code>` is
 before putting it in a redirect URL.
 
 Pure email templates ship too (`passwordResetEmail`, `verifyEmail`, `otpEmail`,
-`emailChangeEmail`, `accountDeletedEmail`) returning `{ subject, html, text }` —
-use them or write your own. Matching React pages: `ForgotPasswordPage`,
-`ResetPasswordPage`, `VerifyEmailPage` from `@aswincloud/auth/react`.
+`emailChangeEmail`, `emailChangedNoticeEmail`, `accountDeletedEmail`) returning
+`{ subject, html, text }` — use them or write your own. Matching React pages:
+`ForgotPasswordPage`, `ResetPasswordPage`, `VerifyEmailPage` from
+`@aswincloud/auth/react`.
 
 **Branded emails** — to keep your own look instead of the built-in template,
 pass a `render*` override to the sending flows; it gets the dynamic bits and

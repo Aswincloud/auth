@@ -6,7 +6,7 @@
 
 import { hashPassword, verifyPassword } from "../passwords.js";
 import { signToken, verifyToken } from "../tokens.js";
-import { newUlid } from "../random.js";
+import { newUlid, sha256Hex } from "../random.js";
 import {
   getUserByEmail,
   getUserById,
@@ -23,7 +23,7 @@ import {
   claimOtpAttempt,
   deleteOtp,
 } from "./users.js";
-import { securityStamp, STAMP_LENGTH } from "./stamp.js";
+import { STAMP_LENGTH } from "./stamp.js";
 import { generateOtp, hashOtp, otpHashEquals, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS } from "./otp.js";
 import { OAUTH_ONLY_HASH, hasRealPassword, type D1Database, type EmailSender } from "./types.js";
 import { passwordResetEmail, verifyEmail as verifyEmailTpl, otpEmail, emailChangeEmail, emailChangedNoticeEmail, type EmailTemplate } from "./email.js";
@@ -67,6 +67,19 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 // account has and which isValidEmail rejects.
 const normEmail = (e: unknown) => (typeof e === "string" ? e.trim().toLowerCase() : "");
 const passwordOk = (p: unknown): p is string => typeof p === "string" && p.length >= MIN_PASSWORD;
+
+/**
+ * Fingerprint bound into emailed links (password reset, email change). Like
+ * securityStamp it changes with the password, and it also changes with the
+ * account's email: a link is proof of control of the inbox it was sent to (or
+ * requested from), so it must stop working once the account has moved to a
+ * different address. Otherwise a reset link sitting in the old inbox would
+ * still open the account after its owner moved it away from that inbox.
+ * Same length as securityStamp, so token subjects keep their shape.
+ */
+async function linkStamp(user: { password_hash: string; email: string }): Promise<string> {
+  return (await sha256Hex(`link|${user.password_hash}|${normEmail(user.email)}`)).slice(0, STAMP_LENGTH);
+}
 
 /**
  * True while the current code is still live but its guesses are used up. A new
@@ -238,9 +251,10 @@ export async function requestPasswordReset(
   if (user) {
     const send = async () => {
       const ttl = args.ttlSeconds ?? 60 * 60; // 1h
-      // Binding the security stamp makes the link single-use: once the password
-      // changes (by this link or any other way) the stamp changes and the link dies.
-      const token = await signToken(args.secret, `${user.id}:${await securityStamp(user)}`, "password_reset", ttl);
+      // Binding the link stamp makes the link single-use: once the password
+      // changes (by this link or any other way) the stamp changes and the link
+      // dies. It dies the same way if the account's email changes.
+      const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}`, "password_reset", ttl);
       const path = args.resetPath ?? "/reset";
       const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
       const ttlHours = Math.max(1, Math.round(ttl / 3600));
@@ -273,7 +287,7 @@ export async function resetPassword(
   if (idx < 0) return { ok: false, error: "invalid_token" };
   const userId = subject.slice(0, idx);
   const user = await getUserById(db, userId);
-  if (!user || (await securityStamp(user)) !== subject.slice(idx + 1)) return { ok: false, error: "invalid_token" };
+  if (!user || (await linkStamp(user)) !== subject.slice(idx + 1)) return { ok: false, error: "invalid_token" };
   await updateUserPasswordHash(db, userId, await hashPassword(args.newPassword));
   // The link was only ever sent to the account's address, so using it proves
   // control of that inbox — the same proof a verification code gives. Mark the
@@ -351,8 +365,10 @@ export async function requestEmailChange(
   const ttl = args.ttlSeconds ?? 60 * 60;
   // Subject binds BOTH the userId and the target email so the confirm link
   // can't be retargeted to a different address.
-  // Also bind the security stamp, so the link dies if the password changes.
-  const token = await signToken(args.secret, `${user.id}:${await securityStamp(user)}:${newEmail}`, "email_change", ttl);
+  // Also bind the link stamp, so the link dies if the password changes, and
+  // once the email has changed (by this link or another): it can't be replayed
+  // later to move the account back to this address.
+  const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}:${newEmail}`, "email_change", ttl);
   const path = args.confirmPath ?? "/confirm-email";
   const confirmUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
   const ttlHours = Math.max(1, Math.round(ttl / 3600));
@@ -391,7 +407,7 @@ export async function confirmEmailChange(
     if (subject.charAt(end) !== ":" || end + 1 >= subject.length) continue;
     lookups++;
     const candidate = await getUserById(db, subject.slice(0, i));
-    if (candidate && (await securityStamp(candidate)) === subject.slice(i + 1, end)) {
+    if (candidate && (await linkStamp(candidate)) === subject.slice(i + 1, end)) {
       user = candidate;
       newEmail = subject.slice(end + 1);
       break;

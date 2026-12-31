@@ -16,6 +16,9 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
 }
 
 export function isOwner(raw: string | undefined, email: string): boolean {
+  // A missing email (an absent claim, a null from a provider) is nobody, not a
+  // crash — and never "any authenticated user" under an empty allowlist.
+  if (typeof email !== "string") return false;
   const allow = parseAllowlist(raw);
   const e = email.trim().toLowerCase();
   if (!e) return false;
