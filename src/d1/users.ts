@@ -245,6 +245,17 @@ export async function claimOtpAttempt(db: D1Database, email: string, maxAttempts
   return (res.meta?.changes ?? 0) > 0;
 }
 
+/**
+ * Lift the resend cooldown for one specific code (matched by its hash) without
+ * touching its guess count, expiry or pending password. Used when the email
+ * carrying that code failed to send: a retry must be allowed straight away, but
+ * the spent guesses still count, and a newer code stored by a concurrent
+ * request is left alone.
+ */
+export async function clearOtpCooldown(db: D1Database, email: string, codeHash: string): Promise<void> {
+  await db.prepare(`UPDATE otp_codes SET created_at = 0 WHERE email = ? AND code_hash = ?`).bind(email, codeHash).run();
+}
+
 export async function deleteOtp(db: D1Database, email: string): Promise<void> {
   await db.prepare(`DELETE FROM otp_codes WHERE email = ?`).bind(email).run();
 }

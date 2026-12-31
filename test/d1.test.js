@@ -859,6 +859,27 @@ test("a failed send doesn't arm the resend cooldown: the retry really sends", as
   assert.deepEqual(await resendOtp(db, { email: "r@x.com", secret: SECRET, sendEmail: c.sendEmail }), { ok: true, status: "sent" });
   assert.equal((await verifyOtp(db, { email: "r@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
   assert.deepEqual(await signup(db, { email: "t@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail, renderOtp: () => { throw new Error("template bug"); } }), { ok: false, error: "send_failed" });
+
+  // A failed send must not hand back spent guesses...
+  await signup(db, { email: "g@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail });
+  for (let i = 0; i < 4; i++) await verifyOtp(db, { email: "g@x.com", code: "000000x", secret: SECRET });
+  db._otps.get("g@x.com").created_at -= 3600;
+  assert.equal((await resendOtp(db, { email: "g@x.com", secret: SECRET, sendEmail: down })).error, "send_failed");
+  assert.equal((await resendOtp(db, { email: "g@x.com", secret: SECRET, sendEmail: c.sendEmail })).ok, true);
+  assert.equal(db._otps.get("g@x.com").attempts, 4);
+
+  // ...or disturb a code that a concurrent request stored and delivered meanwhile.
+  await signup(db, { email: "p@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail });
+  let release;
+  const slowFail = () => new Promise((_, reject) => { release = () => reject(new Error("timeout")); });
+  const slow = resendOtp(db, { email: "p@x.com", secret: SECRET, sendEmail: slowFail, cooldownSeconds: 0 });
+  while (!release) await new Promise((r) => setTimeout(r, 1));
+  assert.equal((await resendOtp(db, { email: "p@x.com", secret: SECRET, sendEmail: c.sendEmail, cooldownSeconds: 0 })).ok, true);
+  const delivered = codeFrom(c.sent.at(-1));
+  release();
+  assert.equal((await slow).error, "send_failed");
+  assert.ok(db._otps.get("p@x.com").created_at > 0); // the delivered code keeps its cooldown
+  assert.equal((await verifyOtp(db, { email: "p@x.com", code: delivered, secret: SECRET })).ok, true);
 });
 
 test("verifyOtp: a code sent as a JSON number keeps its leading zeros", async () => {

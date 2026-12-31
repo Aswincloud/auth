@@ -22,6 +22,7 @@ import {
   getOtp,
   claimOtpAttempt,
   deleteOtp,
+  clearOtpCooldown,
 } from "./users.js";
 import { STAMP_LENGTH } from "./stamp.js";
 import { generateOtp, hashOtp, otpHashEquals, OTP_TTL_SECONDS, OTP_MAX_ATTEMPTS, OTP_RESEND_COOLDOWN_SECONDS } from "./otp.js";
@@ -91,14 +92,15 @@ const otpLockedOut = (otp: { attempts: number; expires_at: number } | null) =>
   !!otp && otp.attempts >= OTP_MAX_ATTEMPTS && otp.expires_at > nowSec();
 
 /**
- * The code just stored never reached the inbox. Left in place it would start
- * the resend cooldown, so the retry would be told "sent" (or "cooldown") with
- * no email on its way. Drop it: nobody holds this code, and the previous one
- * was already replaced. Best-effort, so the caller still reports send_failed.
+ * The code just stored never reached the inbox. Left as is it would start the
+ * resend cooldown, so the retry would be told "sent" (or "cooldown") with no
+ * email on its way. Lift the cooldown for that code only: the guesses already
+ * spent still count, and a code a concurrent request stored and delivered is
+ * not touched. Best-effort, so the caller still reports send_failed.
  */
-async function dropUnsentOtp(db: D1Database, email: string): Promise<void> {
+async function allowRetryAfterFailedSend(db: D1Database, email: string, codeHash: string): Promise<void> {
   try {
-    await deleteOtp(db, email);
+    await clearOtpCooldown(db, email, codeHash);
   } catch {
     // the send failure is what the caller needs to hear about
   }
@@ -145,13 +147,14 @@ export async function signup(
 
   const code = generateOtp();
   const ttl = args.otpTtlSeconds ?? OTP_TTL_SECONDS;
-  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, pending);
+  const codeHash = await hashOtp(code, args.secret);
+  await upsertOtp(db, email, codeHash, nowSec() + ttl, pending);
   const ttlMinutes = Math.round(ttl / 60);
   try {
     const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
     await args.sendEmail({ to: email, ...tpl });
   } catch {
-    await dropUnsentOtp(db, email);
+    await allowRetryAfterFailedSend(db, email, codeHash);
     return { ok: false, error: "send_failed" };
   }
   return { ok: true, status: "pending_verification" };
@@ -247,13 +250,14 @@ export async function resendOtp(
   // code apply it. The account keeps its original signup password instead. Sites
   // that want the verifier's chosen password applied should pass `password` to
   // verifyOtp (the inbox owner decides; nothing pending is used).
-  await upsertOtp(db, email, await hashOtp(code, args.secret), nowSec() + ttl, null);
+  const codeHash = await hashOtp(code, args.secret);
+  await upsertOtp(db, email, codeHash, nowSec() + ttl, null);
   const ttlMinutes = Math.round(ttl / 60);
   try {
     const tpl = args.renderOtp?.({ code, ttlMinutes }) ?? otpEmail({ code, ttlMinutes, appName: args.appName });
     await args.sendEmail({ to: email, ...tpl });
   } catch {
-    await dropUnsentOtp(db, email);
+    await allowRetryAfterFailedSend(db, email, codeHash);
     return { ok: false, error: "send_failed" };
   }
   return { ok: true, status: "sent" };

@@ -105,6 +105,11 @@ export function makeFakeDb() {
       if (o && o.attempts < args[1]) { o.attempts++; return { changes: 1 }; }
       return { changes: 0 };
     }
+    if (q.startsWith("UPDATE otp_codes SET created_at = 0 WHERE email = ? AND code_hash = ?")) {
+      const o = otps.get(String(args[0]).toLowerCase());
+      if (o && o.code_hash === args[1]) o.created_at = 0;
+      return {};
+    }
     if (q.startsWith("SELECT * FROM otp_codes WHERE email")) return { first: otps.get(String(args[0]).toLowerCase()) ?? null };
     if (q.includes("UPDATE otp_codes SET attempts = attempts + 1")) {
       const o = otps.get(String(args[0]).toLowerCase()); if (o) o.attempts++;

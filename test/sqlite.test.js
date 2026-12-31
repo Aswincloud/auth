@@ -137,3 +137,17 @@ test("sqlite: a current schema is never sent an ALTER TABLE", { skip }, async ()
   assert.ok(seen.some((q) => q.includes("INSERT INTO otp_codes")));
   assert.ok(!seen.some((q) => q.includes("ALTER TABLE")));
 });
+
+test("sqlite: a failed send lifts the cooldown but keeps the spent guesses", { skip }, async () => {
+  const db = makeDb();
+  const c = collector();
+  await signup(db, { email: "f@x.com", password: "password1", secret: SECRET, sendEmail: c.sendEmail });
+  assert.equal((await verifyOtp(db, { email: "f@x.com", code: "000000", secret: SECRET })).ok, false);
+  db._raw.exec("UPDATE otp_codes SET created_at = created_at - 3600");
+  const down = async () => { throw new Error("provider down"); };
+  assert.equal((await resendOtp(db, { email: "F@x.com", secret: SECRET, sendEmail: down })).error, "send_failed");
+  assert.equal((await getOtp(db, "f@x.com")).created_at, 0);
+  assert.equal((await resendOtp(db, { email: "f@x.com", secret: SECRET, sendEmail: c.sendEmail })).ok, true);
+  assert.equal((await getOtp(db, "f@x.com")).attempts, 1);
+  assert.equal((await verifyOtp(db, { email: "f@x.com", code: codeFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+});
