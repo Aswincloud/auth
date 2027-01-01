@@ -84,6 +84,12 @@ if (!who) return Response.redirect(new URL("/api/auth/login", req.url), 302);
 session that never expires, so convert first: `ttlSeconds: Number(env.SESSION_TTL) || undefined`.
 `signToken` likewise rejects a lifetime that isn't a finite number.
 
+**Tip — use a `__Host-` cookie name** (`cookieName: "__Host-sess"`,
+`stateCookieName: "__Host-oauth_state"`). Browsers only accept such a cookie
+when it is `Secure`, has `Path=/` and no `Domain` — which is what this package
+already sends — so another subdomain of your domain can't plant or overwrite
+it. Renaming the session cookie signs existing users out once.
+
 `serializeCookie(name, value)` percent-encodes characters that are not legal in
 a cookie value (space, `;`, `,`, `"`, `\`, controls, non-ASCII) and `readCookie`
 decodes them, so a value can't add attributes to the cookie.
@@ -253,7 +259,8 @@ const sendEmail: EmailSender = async ({ to, subject, html, text }) => {
 await requestPasswordReset(env.DB, {
   email, secret: env.TOKEN_SECRET, sendEmail, appUrl: origin,
   waitUntil: ctx.waitUntil.bind(ctx), // send after responding, so timing doesn't reveal the account
-}); // always { ok: true } — no account enumeration
+  onError: (e) => console.error("reset email failed", e), // optional: the only place a failure shows up
+}); // always { ok: true } — no account enumeration, even when misconfigured
 
 // POST /api/auth/reset
 const r = await resetPassword(env.DB, { token, newPassword, secret: env.TOKEN_SECRET });
@@ -275,10 +282,40 @@ const v = await verifyOtp(env.DB, { email, code, password, secret: env.TOKEN_SEC
 // <VerifyEmailPage password={passwordFromSignupForm} /> POSTs { email, code, password }
 ```
 
+**Codes and existing accounts.** `signup` emails a code to any address,
+registered or not, so its answer doesn't reveal which. By default `verifyOtp`
+accepts that code for an already-verified account too, so an endpoint that
+issues a session on success lets the code stand in for the password. If a
+password (or OAuth) should be the only way into an existing account, pass
+`unverifiedOnly: true` — a verified account's code then gets the ordinary
+`invalid_code`. Either way, rate-limit the signup and verify endpoints.
+
 **Email changes.** Changing the email and then resetting the password takes
 over an account, so pass `currentPassword` to `requestEmailChange` to
 re-authenticate the request, and `sendEmail` to `confirmEmailChange` so the old
 address is told about the change (`emailChangedNoticeEmail`). Both are optional.
+
+**Emailed links follow the inbox.** Reset and email-change links are bound to
+the account's password *and* its email at the time they were sent. A reset link
+stops working once the password or the email changes, and so does an
+email-change link, including the one just used. (A link revives only if the
+account goes back to the same email and password before it expires.) Links
+issued by 0.7.1 or earlier stop working on upgrade; they last an hour by
+default, so ask again for a fresh one.
+
+**Sending a reset link yourself** (an admin "force reset", say): get the token
+from `createPasswordResetToken`, and send it only to that account's address.
+
+```ts
+const token = await createPasswordResetToken(user, { secret: env.TOKEN_SECRET }); // 1h; ttlSeconds to change
+const resetUrl = `${origin}/reset?token=${encodeURIComponent(token)}`;
+```
+
+**Upgrading from 0.7.1 or earlier:** if your site signs its own
+`password_reset` token from `securityStamp(user)`, switch it to
+`createPasswordResetToken` in the same change. `resetPassword` no longer accepts
+tokens built that way. `securityStamp` itself is unchanged, so sessions bound to
+it keep working.
 
 `resendOtp` re-issues the code with the same guess budget, but **clears any
 password a re-signup left pending**: anyone can call `signup` for an unverified
@@ -294,9 +331,24 @@ absent JSON key) gets the flow's normal error code; a `provider_error:<code>` is
 before putting it in a redirect URL.
 
 Pure email templates ship too (`passwordResetEmail`, `verifyEmail`, `otpEmail`,
-`emailChangeEmail`, `accountDeletedEmail`) returning `{ subject, html, text }` —
-use them or write your own. Matching React pages: `ForgotPasswordPage`,
-`ResetPasswordPage`, `VerifyEmailPage` from `@aswincloud/auth/react`.
+`emailChangeEmail`, `emailChangedNoticeEmail`, `accountDeletedEmail`) returning
+`{ subject, html, text }` — use them or write your own. Matching React pages:
+`SignupPage`, `ForgotPasswordPage`, `ResetPasswordPage`, `VerifyEmailPage` from
+`@aswincloud/auth/react`.
+
+```tsx
+import { SignupPage } from "@aswincloud/auth/react";
+
+// POSTs { email, password } to /api/auth/signup (→ signup), then shows the code
+// step, which POSTs { email, code, password } to /api/auth/verify (→ verifyOtp).
+<SignupPage loginHref="/login" nextHref="/dashboard" />;
+```
+
+`SignupPage` keeps the chosen password in memory and sends it again with the
+code, so wiring your verify endpoint to `verifyOtp({ email, code, password })`
+gives you the recommended behaviour above with no extra work. Endpoints are
+overridable (`action`, `verifyAction`, `resendAction`); `ssoSlot` takes
+`<SsoButtons />` as on `LoginPage`.
 
 **Branded emails** — to keep your own look instead of the built-in template,
 pass a `render*` override to the sending flows; it gets the dynamic bits and

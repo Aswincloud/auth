@@ -17,6 +17,8 @@ export { SsoButtons } from "./SsoButtons.js";
 export type { SsoButtonsProps } from "./SsoButtons.js";
 
 // User-management pages (pair with @aswincloud/auth/d1 flows).
+export { SignupPage } from "./SignupPage.js";
+export type { SignupPageProps } from "./SignupPage.js";
 export { ForgotPasswordPage } from "./ForgotPasswordPage.js";
 export type { ForgotPasswordPageProps } from "./ForgotPasswordPage.js";
 export { ResetPasswordPage } from "./ResetPasswordPage.js";

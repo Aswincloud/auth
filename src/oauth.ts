@@ -245,7 +245,10 @@ async function fetchUser(cfg: OAuthConfig, provider: ProviderId, tokens: TokenRe
       };
       const ur = await fetch("https://api.github.com/user", { headers });
       if (!ur.ok) throw new Error(`GitHub /user ${ur.status}`);
-      const u = (await ur.json()) as { id: number; email: string | null };
+      const u = (await ur.json()) as { id?: number | string; email: string | null };
+      // String(undefined) is the perfectly good-looking id "undefined", which
+      // every such response would share. No id means no identity.
+      if (typeof u.id !== "number" && typeof u.id !== "string") throw new Error("GitHub returned no user id");
 
       let email = u.email ?? "";
       let verified = false;
@@ -259,7 +262,8 @@ async function fetchUser(cfg: OAuthConfig, provider: ProviderId, tokens: TokenRe
           const primary = emails.find((e) => e.primary) ?? emails[0];
           if (primary) {
             email = primary.email;
-            verified = primary.verified;
+            // Only an explicit true counts, as for Google.
+            verified = primary.verified === true;
           }
         }
       }

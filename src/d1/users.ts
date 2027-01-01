@@ -152,6 +152,25 @@ export async function linkOAuthIdentity(
 
 // ---- otp codes -------------------------------------------------------------
 
+// Databases created before 0.6.0 lack otp_codes.pending_password_hash. A site
+// upgrading the package shouldn't have to run a migration first, so when the
+// insert fails because that column is missing, add it and try once more. This
+// is decided per statement from the database's own answer rather than by a
+// "checked once" flag: a flag is shared by every database a Worker talks to,
+// and it cost each fresh isolate an ALTER TABLE that failed.
+function isMissingPendingColumn(e: unknown): boolean {
+  return String((e as Error | null)?.message ?? e).toLowerCase().includes("pending_password_hash");
+}
+
+async function addPendingColumn(db: D1Database): Promise<void> {
+  try {
+    await db.prepare(`ALTER TABLE otp_codes ADD COLUMN pending_password_hash TEXT`).run();
+  } catch (e) {
+    // "duplicate column" means another request added it first.
+    if (!String((e as Error | null)?.message ?? e).toLowerCase().includes("duplicate column")) throw e;
+  }
+}
+
 /**
  * Issue (or re-issue) the code for an email.
  *
@@ -171,20 +190,6 @@ export async function linkOAuthIdentity(
  * password is the inbox owner's; the safe way to apply the verifier's own
  * password is `verifyOtp({ password })`.
  */
-// Databases created before 0.6.0 lack otp_codes.pending_password_hash. Add it the
-// first time it's needed in this isolate, so a site upgrading the package
-// doesn't have to run a migration first. "duplicate column" means it exists.
-let otpColumnsEnsured = false;
-async function ensureOtpColumns(db: D1Database): Promise<void> {
-  if (otpColumnsEnsured) return;
-  try {
-    await db.prepare(`ALTER TABLE otp_codes ADD COLUMN pending_password_hash TEXT`).run();
-  } catch (e) {
-    if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
-  }
-  otpColumnsEnsured = true;
-}
-
 export async function upsertOtp(
   db: D1Database,
   email: string,
@@ -193,21 +198,28 @@ export async function upsertOtp(
   pendingPasswordHash: string | null = null,
   keepPending: boolean = false,
 ): Promise<void> {
-  await ensureOtpColumns(db);
   const now = nowSec();
-  await db
-    .prepare(
-      `INSERT INTO otp_codes (email, code_hash, expires_at, attempts, created_at, pending_password_hash)
-       VALUES (?, ?, ?, 0, ?, ?)
-       ON CONFLICT(email) DO UPDATE SET
-         code_hash = excluded.code_hash,
-         attempts = CASE WHEN otp_codes.expires_at > ? THEN otp_codes.attempts ELSE 0 END,
-         expires_at = excluded.expires_at,
-         created_at = excluded.created_at,
-         pending_password_hash = CASE WHEN ? = 1 THEN otp_codes.pending_password_hash ELSE excluded.pending_password_hash END`,
-    )
-    .bind(email, codeHash, expiresAt, now, keepPending ? null : pendingPasswordHash, now, keepPending ? 1 : 0)
-    .run();
+  const upsert = () =>
+    db
+      .prepare(
+        `INSERT INTO otp_codes (email, code_hash, expires_at, attempts, created_at, pending_password_hash)
+         VALUES (?, ?, ?, 0, ?, ?)
+         ON CONFLICT(email) DO UPDATE SET
+           code_hash = excluded.code_hash,
+           attempts = CASE WHEN otp_codes.expires_at > ? THEN otp_codes.attempts ELSE 0 END,
+           expires_at = excluded.expires_at,
+           created_at = excluded.created_at,
+           pending_password_hash = CASE WHEN ? = 1 THEN otp_codes.pending_password_hash ELSE excluded.pending_password_hash END`,
+      )
+      .bind(email, codeHash, expiresAt, now, keepPending ? null : pendingPasswordHash, now, keepPending ? 1 : 0)
+      .run();
+  try {
+    await upsert();
+  } catch (e) {
+    if (!isMissingPendingColumn(e)) throw e;
+    await addPendingColumn(db);
+    await upsert();
+  }
 }
 
 export async function getOtp(db: D1Database, email: string): Promise<OtpRow | null> {
@@ -231,6 +243,17 @@ export async function claimOtpAttempt(db: D1Database, email: string, maxAttempts
     .bind(email, maxAttempts)
     .run();
   return (res.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * Lift the resend cooldown for one specific code (matched by its hash) without
+ * touching its guess count, expiry or pending password. Used when the email
+ * carrying that code failed to send: a retry must be allowed straight away, but
+ * the spent guesses still count, and a newer code stored by a concurrent
+ * request is left alone.
+ */
+export async function clearOtpCooldown(db: D1Database, email: string, codeHash: string): Promise<void> {
+  await db.prepare(`UPDATE otp_codes SET created_at = 0 WHERE email = ? AND code_hash = ?`).bind(email, codeHash).run();
 }
 
 export async function deleteOtp(db: D1Database, email: string): Promise<void> {
