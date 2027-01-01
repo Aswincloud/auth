@@ -106,6 +106,22 @@ async function allowRetryAfterFailedSend(db: D1Database, email: string, codeHash
   }
 }
 
+/**
+ * Make the token `resetPassword` accepts, for a site that sends the link itself
+ * (an admin "force reset", say) instead of calling requestPasswordReset. Use
+ * this rather than signing your own: what the token is bound to is internal to
+ * the package and has changed before. `user` is the account's current row; the
+ * link must only go to that account's own email address. Default lifetime 1h.
+ *
+ * Unlike the flows, it throws on a missing secret or an invalid lifetime.
+ */
+export async function createPasswordResetToken(
+  user: { id: string; email: string; password_hash: string },
+  args: { secret: string; ttlSeconds?: number },
+): Promise<string> {
+  return signToken(args.secret, `${user.id}:${await linkStamp(user)}`, "password_reset", args.ttlSeconds ?? 60 * 60);
+}
+
 // ---- signup + OTP verification --------------------------------------------
 
 export async function signup(
@@ -303,7 +319,7 @@ export async function requestPasswordReset(
         // Binding the link stamp makes the link single-use: once the password
         // changes (by this link or any other way) the stamp changes and the link
         // dies. It dies the same way if the account's email changes.
-        const token = await signToken(args.secret, `${user.id}:${await linkStamp(user)}`, "password_reset", ttl);
+        const token = await createPasswordResetToken(user, { secret: args.secret, ttlSeconds: ttl });
         const path = args.resetPath ?? "/reset";
         const resetUrl = `${args.appUrl.replace(/\/$/, "")}${path}?token=${encodeURIComponent(token)}`;
         const ttlHours = Math.max(1, Math.round(ttl / 3600));

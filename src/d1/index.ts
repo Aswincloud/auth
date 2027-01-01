@@ -30,7 +30,7 @@ export {
   deleteOtp,
 } from "./users.js";
 
-// security stamp (sessions / single-use links) + constant-cost login check
+// security stamp (for site sessions; reset links use createPasswordResetToken) + constant-cost login check
 export { securityStamp, verifyPasswordOrDummy } from "./stamp.js";
 
 // otp helpers
@@ -60,6 +60,7 @@ export {
   verifyOtp,
   resendOtp,
   requestPasswordReset,
+  createPasswordResetToken,
   resetPassword,
   changePassword,
   changeUsername,

@@ -299,8 +299,23 @@ address is told about the change (`emailChangedNoticeEmail`). Both are optional.
 the account's password *and* its email at the time they were sent. A reset link
 stops working once the password or the email changes, and so does an
 email-change link, including the one just used. (A link revives only if the
-account goes back to the same email and password before it expires.) (Links issued by 0.7.1 or earlier stop working on upgrade; they
-last an hour by default, so ask again for a fresh one.)
+account goes back to the same email and password before it expires.) Links
+issued by 0.7.1 or earlier stop working on upgrade; they last an hour by
+default, so ask again for a fresh one.
+
+**Sending a reset link yourself** (an admin "force reset", say): get the token
+from `createPasswordResetToken`, and send it only to that account's address.
+
+```ts
+const token = await createPasswordResetToken(user, { secret: env.TOKEN_SECRET }); // 1h; ttlSeconds to change
+const resetUrl = `${origin}/reset?token=${encodeURIComponent(token)}`;
+```
+
+**Upgrading from 0.7.1 or earlier:** if your site signs its own
+`password_reset` token from `securityStamp(user)`, switch it to
+`createPasswordResetToken` in the same change. `resetPassword` no longer accepts
+tokens built that way. `securityStamp` itself is unchanged, so sessions bound to
+it keep working.
 
 `resendOtp` re-issues the code with the same guess budget, but **clears any
 password a re-signup left pending**: anyone can call `signup` for an unverified

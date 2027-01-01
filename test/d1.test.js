@@ -901,3 +901,31 @@ test("requestEmailChange: a missing secret or appUrl, or a throwing template, is
   assert.equal(c.sent.length, 0);
   assert.equal((await requestEmailChange(db, base)).ok, true);
 });
+
+test("createPasswordResetToken: a site-sent reset link works once, and follows the account's email and password", async () => {
+  const { createPasswordResetToken, securityStamp } = await import("../dist/d1/index.js");
+  const { signToken } = await import("../dist/index.js");
+  const db = makeFakeDb();
+  await createUser(db, { id: "u1", email: "a@x.com", passwordHash: await hashPassword("oldpassw") });
+  const make = async (opts) => createPasswordResetToken(await getUserById(db, "u1"), { secret: SECRET, ...opts });
+  const reset = (token, newPassword) => resetPassword(db, { token, newPassword, secret: SECRET });
+
+  const token = await make();
+  assert.equal((await reset(token, "newpassw1")).ok, true);
+  assert.equal((await reset(token, "newpassw2")).error, "invalid_token"); // used
+
+  // Dies with the address it was made for.
+  const stale = await make();
+  const c = collector();
+  await requestEmailChange(db, { userId: "u1", newEmail: "b@x.com", secret: SECRET, sendEmail: c.sendEmail, appUrl: "https://s.com" });
+  assert.equal((await confirmEmailChange(db, { token: tokenFrom(c.sent.at(-1)), secret: SECRET })).ok, true);
+  assert.equal((await reset(stale, "newpassw3")).error, "invalid_token");
+
+  // The pre-0.8.0 hand-built format (securityStamp) is refused: README "Upgrading".
+  const user = await getUserById(db, "u1");
+  const old = await signToken(SECRET, `u1:${await securityStamp(user)}`, "password_reset", 3600);
+  assert.equal((await reset(old, "newpassw4")).error, "invalid_token");
+
+  await assert.rejects(make({ secret: "" }));
+  await assert.rejects(make({ ttlSeconds: NaN }));
+});
